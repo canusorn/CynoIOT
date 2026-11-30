@@ -4,7 +4,7 @@
    เชื่อมต่อ Xiaoxiang Smart BMS (8-24S, โมดูล BLE ชิป TI CC2541) ผ่าน Bluetooth LE
    service FFF0 / notify FFF1 (BMS -> ESP32) / write FFF2 (ESP32 -> BMS)
    อ่านอย่างเดียว (read-only) ไม่มีคำสั่งตั้งค่า / balance / ปิด FET
-   ส่งขึ้น cynoiot.com: volt/curr/power/soc/temp/cap + cell1..cellN
+   ส่งขึ้น cynoiot.com: volt/curr/power/soc/temp/cap + c1..cN
    (แรงดันราย cell เป็นตัวแปร dynamic ตามจำนวน cell จริงของ BMS)
 
    วิธีใช้:
@@ -283,7 +283,7 @@ float tempMax = NAN;     // อุณหภูมิสูงสุดของ�
 float cellMin = NAN, cellMax = NAN, cellDelta = NAN;
 float cellVolt[MAX_CELLS]; // แรงดันแต่ละ cell (V)
 uint8_t cellCount = 0;
-uint8_t registeredCells = 0; // จำนวนตัวแปร cell1..cellN ที่ลงทะเบียนกับ Cynoiot แล้ว
+uint8_t registeredCells = 0; // จำนวนตัวแปร c1..cN ที่ลงทะเบียนกับ Cynoiot แล้ว
 uint8_t ntcCount = 0;
 uint8_t mosChargeOn = 0, mosDischargeOn = 0; // สถานะ MOS (1 = เปิด)
 uint16_t protectionBits = 0; // bitfield การป้องกัน (0 = ไม่มีการป้องกันทำงาน)
@@ -1356,7 +1356,7 @@ String protectionText()
     return s;
 }
 
-// ลงทะเบียนตัวแปร MQTT แบบ dynamic: cell1..cellN ตามจำนวน cell จริงที่อ่านได้จาก BMS
+// ลงทะเบียนตัวแปร MQTT แบบ dynamic: c1..cN ตามจำนวน cell จริงที่อ่านได้จาก BMS
 // (6 ค่าหลัก + cell ต้องไม่เกิน 32 ตัวแปร ซึ่งเป็นขอบเขตของ Cynoiot)
 void updateCellVariables()
 {
@@ -1374,7 +1374,7 @@ void updateCellVariables()
     keyname[4] = "temp";
     keyname[5] = "cap";
     for (uint8_t i = 0; i < n; i++)
-        keyname[6 + i] = "cell" + String(i + 1);
+        keyname[6 + i] = "c" + String(i + 1);
     numVariables = 6 + n;
     iot.setkeyname(keyname, numVariables);
     registeredCells = n;
