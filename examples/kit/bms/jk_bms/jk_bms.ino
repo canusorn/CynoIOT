@@ -4,6 +4,8 @@
    เชื่อมต่อ JK BMS (รุ่นใหม่ JK_B1A8S10P / JK-PB1A16S10P) ผ่าน Bluetooth LE
    service FFE0 / characteristic FFE1 (โมดูล BLE เป็น UART bridge)
    อ่านอย่างเดียว (read-only) ไม่มีคำสั่งตั้งค่า / balance / ปิด FET
+   ส่งขึ้น cynoiot.com: volt/curr/power/soc/temp/cap + cell1..cellN
+   (แรงดันราย cell เป็นตัวแปร dynamic ตามจำนวน cell จริงของ BMS)
 
    วิธีใช้:
    1. เปิดหน้าเว็บของอุปกรณ์ (http://jk_bms.local) หน้าแรกจะมี dropdown รายชื่อ BMS ที่สแกนเจอ
@@ -69,6 +71,8 @@ const uint8_t JK_ACK_HEADER[4] = {0xaa, 0x55, 0x90, 0xeb};   // header เฟร
 
 #define MAX_BMS_LIST 10
 #define JK_RX_BUFFER_SIZE 1024
+#define MAX_CELLS 32     // cellMask เป็น bitmap 32-bit จึงรองรับสูงสุด 32 cell
+#define MAX_CELL_VARS 26 // ตัวแปร MQTT: 6 ค่าหลัก + 26 cell = 32 (ขอบเขตตัวแปรของ Cynoiot)
 
 // ---------- EEPROM (เก็บ 3 ไบต์ท้ายของ MAC address ของ BMS ที่เลือก) ----------
 // IotWebConf เก็บ config ตั้งแต่ offset 0 (ไม่กี่ร้อยไบต์) เราจึงเก็บค่าของเราไว้ท้ายสุดของ EEPROM
@@ -237,6 +241,10 @@ String connectedAddr = "";
 // ค่าที่อ่านได้จาก BMS
 float volt = NAN, curr = NAN, power = NAN, temp = NAN, cap = NAN, soc = NAN;
 uint8_t cellCount = 0;
+float cellVolt[MAX_CELLS];                           // แรงดันแต่ละ cell (V)
+float cellMin = NAN, cellMax = NAN, cellDelta = NAN; // min/max/ส่วนต่างของ cell
+uint32_t balanceMask = 0;                            // บิต cell ที่กำลัง balance (จาก cellMask)
+uint8_t registeredCells = 0; // จำนวนตัวแปร cell1..cellN ที่ลงทะเบียนกับ Cynoiot แล้ว
 String deviceId = "";
 
 // buffer สำหรับประกอบ notification ย่อย ๆ เป็นเฟรมเดียว
@@ -398,6 +406,9 @@ const char htmlTemplate[] PROGMEM = R"rawliteral(
             <li>ความจุคงเหลือ: <span id="c">-</span> Ah</li>
         </ul>
 
+        <h2>แรงดันแต่ละ Cell</h2>
+        <ul id="celllist"><li class="muted">-</li></ul>
+
         <a class="link" href='/config'>configure page แก้ไขข้อมูล wifi และ user</a>
         <button type='button' onclick="location.href='/reboot';">รีบูทอุปกรณ์</button>
     </div>
@@ -446,6 +457,19 @@ const char htmlTemplate[] PROGMEM = R"rawliteral(
                 var e=document.getElementById(k);
                 var val=d[m[k]];
                 if(e){e.textContent=(val===null||val===undefined)?'-':val;}
+            }
+            var cl=document.getElementById('celllist');
+            if(cl){
+                if(d.cellVolt && d.cellVolt.length){
+                    cl.innerHTML='';
+                    for(var k=0;k<d.cellVolt.length;k++){
+                        var li=document.createElement('li');
+                        li.textContent='Cell '+(k+1)+': '+d.cellVolt[k].toFixed(3)+' V'+(((d.balance||0)>>k)&1?' (balance)':'');
+                        cl.appendChild(li);
+                    }
+                }else{
+                    cl.innerHTML='<li class="muted">ยังไม่มีข้อมูล cell</li>';
+                }
             }
         }).catch(function(){});
     }
@@ -571,11 +595,33 @@ void handleJkFrame(uint8_t type, const uint8_t *payload, uint16_t len)
     if (type == JK_TYPE_CELL && len >= 0xC2)
     {
         uint32_t cellMask = leU32(payload, 0x40);
+        balanceMask = cellMask; // เก็บบิต balance ไว้แสดงผล
         cellCount = 0;
         while (cellMask)
         { // นับจำนวน bit ที่เป็น 1
             cellCount += cellMask & 1;
             cellMask >>= 1;
+        }
+        // แรงดันแต่ละ cell เริ่มที่ offset 0x04 (u16 little-endian หน่วย mV)
+        // จำกัดไม่เกิน 30 cell เพื่อไม่ให้ล้ำเข้ามาที่ cellMask ที่ offset 0x40
+        uint8_t n = cellCount;
+        if (n > MAX_CELLS)
+            n = MAX_CELLS;
+        if (n > 30)
+            n = 30;
+        if (n > 0)
+        {
+            cellMin = NAN;
+            cellMax = NAN;
+            for (uint8_t i = 0; i < n; i++)
+            {
+                cellVolt[i] = leU16(payload, 0x04 + i * 2) / 1000.0;
+                if (isnan(cellMin) || cellVolt[i] < cellMin)
+                    cellMin = cellVolt[i];
+                if (isnan(cellMax) || cellVolt[i] > cellMax)
+                    cellMax = cellVolt[i];
+            }
+            cellDelta = cellMax - cellMin;
         }
         volt = leU32(payload, 0x90) / 1000.0;
         power = leI32(payload, 0x94) / 1000.0;
@@ -1018,8 +1064,46 @@ void handleBmsValues()
     s += ",\"soc\":" + (isnan(soc) ? String("null") : String(soc, 0));
     s += ",\"temp\":" + (isnan(temp) ? String("null") : String(temp, 1));
     s += ",\"cap\":" + (isnan(cap) ? String("null") : String(cap, 2));
+    s += ",\"cellCount\":" + String(cellCount);
+    s += ",\"cellMin\":" + (isnan(cellMin) ? String("null") : String(cellMin, 3));
+    s += ",\"cellMax\":" + (isnan(cellMax) ? String("null") : String(cellMax, 3));
+    s += ",\"cellDelta\":" + (isnan(cellDelta) ? String("null") : String(cellDelta, 3));
+    s += ",\"balance\":" + String(balanceMask);
+    s += ",\"cellVolt\":[";
+    for (uint8_t i = 0; i < cellCount && i < MAX_CELLS; i++)
+    {
+        if (i)
+            s += ",";
+        s += String(cellVolt[i], 3);
+    }
+    s += "]";
     s += "}";
     server.send(200, "application/json", s);
+}
+
+// ลงทะเบียนตัวแปร MQTT แบบ dynamic: cell1..cellN ตามจำนวน cell จริงที่อ่านได้จาก BMS
+// (6 ค่าหลัก + cell ต้องไม่เกิน 32 ตัวแปร ซึ่งเป็นขอบเขตของ Cynoiot)
+void updateCellVariables()
+{
+    uint8_t n = cellCount;
+    if (n > MAX_CELL_VARS)
+        n = MAX_CELL_VARS;
+    if (n == 0 || n == registeredCells)
+        return;
+
+    String keyname[6 + MAX_CELL_VARS];
+    keyname[0] = "volt";
+    keyname[1] = "curr";
+    keyname[2] = "power";
+    keyname[3] = "soc";
+    keyname[4] = "temp";
+    keyname[5] = "cap";
+    for (uint8_t i = 0; i < n; i++)
+        keyname[6 + i] = "cell" + String(i + 1);
+    numVariables = 6 + n;
+    iot.setkeyname(keyname, numVariables);
+    registeredCells = n;
+    Serial.println("[MQTT] publish " + String(numVariables) + " variables (cells=" + String(n) + ")");
 }
 
 // ---------- ตั้งค่า CynoIOT ----------
@@ -1177,6 +1261,7 @@ void loop()
             }
             if (dataValid && now - lastCellMillis <= JK_CELL_TIMEOUT)
             {
+                updateCellVariables();
                 float val[numVariables];
                 val[0] = volt;
                 val[1] = curr;
@@ -1184,8 +1269,10 @@ void loop()
                 val[3] = soc;
                 val[4] = temp;
                 val[5] = cap;
+                for (uint8_t i = 0; i < registeredCells; i++)
+                    val[6 + i] = cellVolt[i];
                 iot.update(val);
-                Serial.println("V=" + String(volt, 3) + " I=" + String(curr, 3) + " P=" + String(power, 1) + " SOC=" + String(soc, 0) + " T=" + String(temp, 1) + " cells=" + String(cellCount));
+                Serial.println("V=" + String(volt, 3) + " I=" + String(curr, 3) + " P=" + String(power, 1) + " SOC=" + String(soc, 0) + " T=" + String(temp, 1) + " cells=" + String(cellCount) + " dV=" + String(cellDelta * 1000, 0) + "mV");
             }
             else
             {

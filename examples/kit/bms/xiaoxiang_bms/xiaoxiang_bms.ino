@@ -4,6 +4,8 @@
    เชื่อมต่อ Xiaoxiang Smart BMS (8-24S, โมดูล BLE ชิป TI CC2541) ผ่าน Bluetooth LE
    service FFF0 / notify FFF1 (BMS -> ESP32) / write FFF2 (ESP32 -> BMS)
    อ่านอย่างเดียว (read-only) ไม่มีคำสั่งตั้งค่า / balance / ปิด FET
+   ส่งขึ้น cynoiot.com: volt/curr/power/soc/temp/cap + cell1..cellN
+   (แรงดันราย cell เป็นตัวแปร dynamic ตามจำนวน cell จริงของ BMS)
 
    วิธีใช้:
    1. เปิดหน้าเว็บของอุปกรณ์ (http://xiaoxiang_bms.local) หน้าแรกจะมี dropdown รายชื่อ BMS ที่สแกนเจอ
@@ -99,7 +101,8 @@
 #define XX_FIRST_REQUEST_DELAY 500UL // รอหลัง subscribe ก่อนส่งคำสั่งแรก (โมดูลบางตัวต้องให้เวลา)
 
 #define MAX_BMS_LIST 10
-#define MAX_CELLS 32
+#define MAX_CELLS 32     // Xiaoxiang รองรับ 8-32S
+#define MAX_CELL_VARS 26 // ตัวแปร MQTT: 6 ค่าหลัก + 26 cell = 32 (ขอบเขตตัวแปรของ Cynoiot)
 #define XX_RX_BUFFER_SIZE 512
 
 // ---------- EEPROM (เก็บ 3 ไบต์ท้ายของ MAC address ของ BMS ที่เลือก) ----------
@@ -280,6 +283,7 @@ float tempMax = NAN;     // อุณหภูมิสูงสุดของ�
 float cellMin = NAN, cellMax = NAN, cellDelta = NAN;
 float cellVolt[MAX_CELLS]; // แรงดันแต่ละ cell (V)
 uint8_t cellCount = 0;
+uint8_t registeredCells = 0; // จำนวนตัวแปร cell1..cellN ที่ลงทะเบียนกับ Cynoiot แล้ว
 uint8_t ntcCount = 0;
 uint8_t mosChargeOn = 0, mosDischargeOn = 0; // สถานะ MOS (1 = เปิด)
 uint16_t protectionBits = 0; // bitfield การป้องกัน (0 = ไม่มีการป้องกันทำงาน)
@@ -1352,6 +1356,31 @@ String protectionText()
     return s;
 }
 
+// ลงทะเบียนตัวแปร MQTT แบบ dynamic: cell1..cellN ตามจำนวน cell จริงที่อ่านได้จาก BMS
+// (6 ค่าหลัก + cell ต้องไม่เกิน 32 ตัวแปร ซึ่งเป็นขอบเขตของ Cynoiot)
+void updateCellVariables()
+{
+    uint8_t n = cellCount;
+    if (n > MAX_CELL_VARS)
+        n = MAX_CELL_VARS;
+    if (n == 0 || n == registeredCells)
+        return;
+
+    String keyname[6 + MAX_CELL_VARS];
+    keyname[0] = "volt";
+    keyname[1] = "curr";
+    keyname[2] = "power";
+    keyname[3] = "soc";
+    keyname[4] = "temp";
+    keyname[5] = "cap";
+    for (uint8_t i = 0; i < n; i++)
+        keyname[6 + i] = "cell" + String(i + 1);
+    numVariables = 6 + n;
+    iot.setkeyname(keyname, numVariables);
+    registeredCells = n;
+    Serial.println("[MQTT] publish " + String(numVariables) + " variables (cells=" + String(n) + ")");
+}
+
 // ---------- ตั้งค่า CynoIOT ----------
 void iotSetup()
 {
@@ -1620,6 +1649,7 @@ void loop()
             // ถ้าไม่ได้ข้อมูลใหม่นานเกิน XX_DATA_TIMEOUT ถือว่าข้อมูลค้าง (BMS อาจหลุดแบบเงียบ)
             if (dataValid && now - lastCellMillis <= XX_DATA_TIMEOUT)
             {
+                updateCellVariables();
                 float val[numVariables];
                 val[0] = volt;
                 val[1] = curr;
@@ -1627,6 +1657,8 @@ void loop()
                 val[3] = soc;
                 val[4] = temp;
                 val[5] = cap;
+                for (uint8_t i = 0; i < registeredCells; i++)
+                    val[6 + i] = cellVolt[i];
                 iot.update(val);
                 Serial.println("V=" + String(volt, 3) + " I=" + String(curr, 3) + " P=" + String(power, 1) + " SOC=" + String(soc, 0) + " T=" + String(temp, 1) + " cells=" + String(cellCount) + " dV=" + String(cellDelta * 1000, 0) + "mV");
             }
