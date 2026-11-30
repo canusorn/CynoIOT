@@ -4,7 +4,7 @@
    เชื่อมต่อ JK BMS (รุ่นใหม่ JK_B1A8S10P / JK-PB1A16S10P) ผ่าน Bluetooth LE
    service FFE0 / characteristic FFE1 (โมดูล BLE เป็น UART bridge)
    อ่านอย่างเดียว (read-only) ไม่มีคำสั่งตั้งค่า / balance / ปิด FET
-   ส่งขึ้น cynoiot.com: volt/curr/power/soc/temp/cap + c1..cN
+   ส่งขึ้น cynoiot.com: v/i/p/soc/t/cap + c1..cN
    (แรงดันราย cell เป็นตัวแปร dynamic ตามจำนวน cell จริงของ BMS)
 
    วิธีใช้:
@@ -1092,11 +1092,11 @@ void updateCellVariables()
         return;
 
     String keyname[6 + MAX_CELL_VARS];
-    keyname[0] = "volt";
-    keyname[1] = "curr";
-    keyname[2] = "power";
+    keyname[0] = "v";
+    keyname[1] = "i";
+    keyname[2] = "p";
     keyname[3] = "soc";
-    keyname[4] = "temp";
+    keyname[4] = "t";
     keyname[5] = "cap";
     for (uint8_t i = 0; i < n; i++)
         keyname[6 + i] = "c" + String(i + 1);
@@ -1110,7 +1110,7 @@ void updateCellVariables()
 void iotSetup()
 {
     numVariables = 6;
-    String keyname[numVariables] = {"volt", "curr", "power", "soc", "temp", "cap"};
+    String keyname[numVariables] = {"v", "i", "p", "soc", "t", "cap"};
     iot.setkeyname(keyname, numVariables);
 
     const uint8_t version = 1;      // เวอร์ชั่นโปรเจคนี้
