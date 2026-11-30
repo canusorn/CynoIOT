@@ -1678,6 +1678,23 @@ void loop()
     }
 }
 
+// วาดเส้นโค้ง gauge รอบจุดศูนย์กลาง (cx, cy) ตามสัดส่วนค่า frac (0-1)
+// เริ่มที่มุมบน (12 นาฬิกา) วนตามเข็มนาฬิกา ความหนา 2 พิกเซล
+void drawGauge(int16_t cx, int16_t cy, int16_t r, float frac)
+{
+    if (frac < 0)
+        frac = 0;
+    if (frac > 1)
+        frac = 1;
+    int16_t sweep = (int16_t)(360.0 * frac);
+    for (int16_t a = 0; a <= sweep; a += 2)
+    {
+        float rad = (a - 90) * PI / 180.0;
+        oled.drawPixel(cx + (int16_t)roundf(cosf(rad) * r), cy + (int16_t)roundf(sinf(rad) * r), 1);
+        oled.drawPixel(cx + (int16_t)roundf(cosf(rad) * (r - 1)), cy + (int16_t)roundf(sinf(rad) * (r - 1)), 1);
+    }
+}
+
 // ---- ฟังก์ชันแสดงผลฝ่านจอ OLED (72x40, ฟอนต์ 6x8 => 12 ตัวอักษร/บรรทัด, 5 บรรทัด) ----
 void display_update()
 {
@@ -1687,16 +1704,22 @@ void display_update()
 
     if (bmsConnected && dataValid)
     {
-        oled.printf("%.2fV ", volt);
-        oled.printf("%.0f%%\n", soc);
-        oled.printf("%+.2f A\n", curr);
-        oled.printf("%+.1f W\n", power);
-        oled.printf("T %.1f C\n", temp);
-        // บรรทัดสุดท้าย: ชื่อ BMS หรือ ถ้ามีข้อมูล cell ให้แสดงผลต่างแรงดันแทน (มีประโยชน์กว่า)
-        if (!isnan(cellDelta))
-            oled.printf("dV %.0fmv %s", cellDelta * 1000, mosDischargeOn ? "D" : "-");
+        // gauge วงแหวนรอบเลข SOC กลางจอ (วง r=19 ครอบเกือบเต็มจอ y0-38)
+        drawGauge(36, 19, 19, isnan(soc) ? 0 : soc / 100.0);
+        oled.setTextSize(2);
+        if (soc >= 99.5f)
+        { // "100" ตัวใหญ่กว้างเกินวง ใช้ตัวเล็กแทน
+            oled.setTextSize(1);
+            oled.setCursor(36 - 12, 19 - 4);
+            oled.print("100%");
+        }
         else
-            oled.print(connectedName.substring(0, 12));
+        {
+            char buf[8];
+            snprintf(buf, sizeof(buf), "%.0f", soc);
+            oled.setCursor(36 - strlen(buf) * 12 / 2, 19 - 8);
+            oled.print(buf);
+        }
     }
     else if (bmsConnected)
     {
