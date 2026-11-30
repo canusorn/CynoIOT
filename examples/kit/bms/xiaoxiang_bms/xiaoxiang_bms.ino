@@ -1658,7 +1658,7 @@ void loop()
                 val[4] = temp;
                 val[5] = cap;
                 for (uint8_t i = 0; i < registeredCells; i++)
-                    val[6 + i] = roundf(cellVolt[i] * 100) / 100; // ปัด 2 ทศนิยม (10mV) ให้ payload สั้น กัน json โดนตัดที่ server
+                    val[6 + i] = cellVolt[i];
                 iot.update(val);
                 Serial.println("V=" + String(volt, 3) + " I=" + String(curr, 3) + " P=" + String(power, 1) + " SOC=" + String(soc, 0) + " T=" + String(temp, 1) + " cells=" + String(cellCount) + " dV=" + String(cellDelta * 1000, 0) + "mV");
             }
