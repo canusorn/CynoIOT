@@ -174,9 +174,18 @@ public:
 
         Wire.beginTransmission(OLED_ADDR);
         Wire.write(0x40);
-        for (uint16_t i = 0; i < sizeof(_fb); i++)
-            Wire.write(_fb[i]);
-        Wire.endTransmission();
+        // ส่งเป็นช่วง ๆ ช่วงละ 120 ไบต์ เพราะ buffer ภายในของ Wire จำกัด 128 ไบต์
+        // (ส่งทั้ง 360 ไบต์ในครั้งเดียว ส่วนเกินจะถูกทิ้งเงียบ ๆ ทำให้จอครึ่งล่างเป็นลายจุด)
+        for (uint16_t off = 0; off < sizeof(_fb); off += 120)
+        {
+            uint16_t n = sizeof(_fb) - off;
+            if (n > 120)
+                n = 120;
+            Wire.beginTransmission(OLED_ADDR);
+            Wire.write(0x40);
+            Wire.write(_fb + off, n);
+            Wire.endTransmission();
+        }
     }
 
     void drawPixel(int16_t x, int16_t y, uint16_t color) override
