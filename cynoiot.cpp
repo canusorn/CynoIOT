@@ -663,8 +663,8 @@ void Cynoiot::update(float val[])
 void Cynoiot::publish(String payload) { publish(payload, getPublishTopic()); }
 void Cynoiot::publish(String payload, String topic)
 {
-  uint8_t ArrayLength =
-      payload.length() + 1; // The +1 is for the 0x00h Terminator
+  uint16_t ArrayLength =
+      payload.length() + 1; // The +1 is for the 0x00h Terminator (uint16_t: payload ยาวเกิน 255 ไบต์ไม่ให้ล้น uint8_t แล้ว json โดนตัด)
   char payload_c[ArrayLength];
   payload.toCharArray(payload_c, ArrayLength);
 
