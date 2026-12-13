@@ -88,6 +88,7 @@ const uint8_t JK_ACK_HEADER[4] = {0xaa, 0x55, 0x90, 0xeb};   // header เฟร
 #define OLED_HEIGHT 40
 #define OLED_COL_OFFSET 28 // จอ 72 คอลัมน์เริ่มที่ column 28 ของ SSD1306 (128 คอลัมน์)
 #define OLED_WHITE 1
+#define OLED_FLIP 0 // หมุนจอ 180 องศา (สำหรับติดตั้งบอร์ดคว่ำหัว เช่น สาย USB อยู่ด้านบน): 0 = ปกติ, 1 = หมุน
 
 // GPIO0 = จัมเปอร์กับ GND ตอนเปิดเครื่องเพื่อล้าง EEPROM
 #define RSTPIN 0
@@ -138,8 +139,13 @@ public:
         cmd(0x40);          // start line 0
         cmd(0x8D, 0x14);    // charge pump on
         cmd(0x20, 0x00);    // horizontal addressing
+#if OLED_FLIP
+        cmd(0xA0);          // segment remap กลับซ้าย-ขวา (หมุนจอ 180 องศา)
+        cmd(0xC0);          // COM scan กลับบน-ล่าง
+#else
         cmd(0xA1);          // segment remap
         cmd(0xC8);          // COM scan dec
+#endif
         cmd(0xDA, 0x12);    // COM pins
         cmd(0x81, 0xCF);    // contrast
         cmd(0xD9, 0xF1);    // precharge
