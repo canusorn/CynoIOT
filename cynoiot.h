@@ -18,7 +18,7 @@
 
 #endif
 
-#define IOTVERSION "1.0.9"
+#define IOTVERSION "1.1.0"
 
 #ifndef DEFAULT_SERVER
 #define DEFAULT_SERVER "cynoiot.com"
