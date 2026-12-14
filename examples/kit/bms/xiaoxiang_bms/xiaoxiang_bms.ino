@@ -561,7 +561,7 @@ void reboot();
 bool xxSend(uint8_t cmd);
 void connectToBms(const uint8_t mac[6], uint8_t addrType);
 bool xxDiscoverServices();
-bool connectBlocking(const uint8_t mac[6], uint8_t addrType);
+bool connectBlocking(BLEAdvertisedDevice *dev);
 void scanCompleteCB(BLEScanResults results);
 void afterConnectAttempt(bool success);
 void xxPoll();
@@ -596,7 +596,7 @@ void saveSuffix(const uint8_t mac[6])
 {
     EEPROM.begin(EEPROM_SIZE);
     EEPROM.write(BMS_EEPROM_ADDR, BMS_EEPROM_MAGIC);
-    // เก็บเฉพาะ 3 ไบต์ท้ายของ MAC (mac[0..2] = ไบต์ท้าย 3 ไบต์)
+    // เก็บเฉพาะ 3 ไบต์แรกของ MAC (mac[0..2] = ไบต์แรกที่แสดงผล)
     for (uint8_t i = 0; i < 3; i++)
         EEPROM.write(BMS_EEPROM_ADDR + 1 + i, mac[i]);
     EEPROM.commit();
@@ -608,7 +608,7 @@ void saveSuffix(const uint8_t mac[6])
 String macToString(const uint8_t mac[6])
 {
     char buf[18];
-    snprintf(buf, sizeof(buf), "%02x:%02x:%02x:%02x:%02x:%02x", mac[5], mac[4], mac[3], mac[2], mac[1], mac[0]);
+    snprintf(buf, sizeof(buf), "%02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     return String(buf);
 }
 
@@ -616,11 +616,11 @@ bool parseMacString(const String &s, uint8_t out[6])
 {
     if (s.length() != 17)
         return false;
-    uint8_t idx = 5; // ไบต์แรกของสตริง = mac[5]
+    uint8_t idx = 0; // ไบต์แรกของสตริง = mac[0] (convention เดียวกับ finishScan/macToString)
     for (uint8_t i = 0; i < 6; i++)
     {
         int v = strtol(s.substring(i * 3, i * 3 + 2).c_str(), NULL, 16);
-        out[idx--] = (uint8_t)v;
+        out[idx++] = (uint8_t)v;
     }
     return true;
 }
@@ -985,20 +985,16 @@ class XxClientCallbacks : public BLEClientCallbacks
 XxClientCallbacks clientCB;
 
 // ---------- เชื่อมต่อ BMS + service discovery + subscribe (blocking — เรียกในช่วง bleQuiet เท่านั้น) ----------
-bool connectBlocking(const uint8_t mac[6], uint8_t addrType)
+bool connectBlocking(BLEAdvertisedDevice *dev)
 {
-    Serial.println("[BLE] connecting to " + macToString(mac) + " (addr type " + String(addrType) + ") ...");
+    Serial.println("[BLE] connecting to " + String(dev->getAddress().toString().c_str()) + " ...");
 
-    esp_bd_addr_t native;
-    // แปลงเป็นลำดับไบต์ของ Bluedroid (native[0] = ไบต์แรกที่แสดง ต่างจาก mac[] ของไฟล์นี้ซึ่งกลับลำดับ)
-    for (uint8_t i = 0; i < 6; i++)
-        native[i] = mac[5 - i];
-    BLEAddress addr(native, addrType);
-
+    // connect ด้วย device object จากผลสแกน (วิธีเดียวกับ bootstrap ที่พิสูจน์ว่าสำเร็จ)
+    // connect แบบ address (BLEAddress) บนบอร์ดนี้ FAILED ทุกครั้ง
     bool ok = false;
     try
     {
-        ok = pClient->connect(addr, (uint8_t)addrType, XX_CONNECT_TIMEOUT);
+        ok = pClient->connect(dev);
     }
     catch (std::exception &e)
     {
@@ -1070,11 +1066,11 @@ void finishScan()
             }
             name = clean;
         }
-        // แปลง MAC ให้อยู่ในลำดับเดียวกับ convention ของไฟล์นี้ (mac[5] = ไบต์แรกที่แสดง)
+        // แปลง MAC ให้อยู่ในลำดับเดียวกับ convention ของไฟล์นี้ (mac[0] = ไบต์แรกที่แสดง, native ของ Bluedroid กลับลำดับ)
         uint8_t mac[6];
         uint8_t *native = dev.getAddress().getNative();
         for (uint8_t k = 0; k < 6; k++)
-            mac[5 - k] = native[k];
+            mac[k] = native[5 - k];
         // ตรวจว่า advertise service FFF0 หรือไม่
         bool hasFff0 = false;
         if (dev.haveServiceUUID())
@@ -1604,13 +1600,16 @@ void loop()
         esp_wifi_deinit();
         delay(200);
 
-        // เริ่ม BLE stack ใหม่ (สถานะสะอาด)
-        BLEDevice::deinit(false);
-        delay(100);
-        BLEDevice::init(thingName);
-        BLEDevice::setMTU(517);
-        pScan = BLEDevice::getScan();
-        pScan->setActiveScan(true);
+        // ถ้ายังต่อ BLE อยู่ (เช่น เลือก BMS ใหม่จากหน้าเว็บ) ปลดก่อน — BMS รับ connection ได้ครั้งละ 1
+        if (pClient && pClient->isConnected())
+        {
+            pClient->disconnect();
+            delay(300);
+        }
+
+        // หมายเหตุ: ไม่ deinit BLE stack — ใช้ client/scan เดิม (object ยังใช้ได้)
+        // เพราะ BLEDevice::deinit+init ทำให้ pClient เดิม stale (GATTC interface ตายไปกับ stack เก่า
+        // ทำให้ connect() FAILED ทันทีทุกครั้ง) — สิ่งที่ต้อง deinit จริงคือ WiFi เท่านั้น
 
         // สแกนหาเป้าหมายอีกครั้ง (MAC อาจ random/เปลี่ยนชื่อ) แล้ว connect
         bool ok = false;
@@ -1621,24 +1620,34 @@ void loop()
             BLEAdvertisedDevice dev = r->getDevice(i);
             uint8_t *native = dev.getAddress().getNative();
             for (uint8_t k = 0; k < 6; k++)
-                mac[5 - k] = native[k];
+                mac[k] = native[5 - k];
             if (memcmp(mac, targetMac, 6) == 0)
             {
-                targetAddrType = dev.getAddress().getType();
                 if (pClient == NULL)
                     pClient = BLEDevice::createClient();
                 pClient->setClientCallbacks(&clientCB);
-                ok = connectBlocking(targetMac, targetAddrType);
+                // คัดลอก device object จากผลสแกน แล้ว connect ด้วย object
+                // (connect แบบ address FAILED ทุกครั้งบนบอร์ดนี้ — bootstrap ใช้ object จึงสำเร็จ)
+                BLEAdvertisedDevice *targetDev = new BLEAdvertisedDevice(dev);
+                ok = connectBlocking(targetDev);
+                delete targetDev;
                 break;
             }
         }
         pScan->clearResults();
 
-        WiFi.mode(WIFI_STA); // esp_wifi_init ใหม่ + เชื่อมกลับ — IotWebConf จะจัดการต่อใน doLoop
+        WiFi.mode(WIFI_STA); // esp_wifi_init ใหม่
+        // esp_wifi_deinit ล้าง config เดิม WiFi.mode อย่างเดียวไม่มีการเรียก esp_wifi_connect
+        // จึงต้อง WiFi.begin ใหม่ชัดเจน และรอ associate ให้สำเร็จก่อนปล่อย bleQuiet
+        // (IotWebConf ถูก freeze อยู่แล้วช่วงนี้ จะไม่เห็นช่วง WiFi หาย ไม่เด้งไป AP mode)
+        WiFi.begin(iotWebConf.getSSID(), iotWebConf.getWifiPasswordParameter()->valueBuffer);
+        for (uint8_t i = 0; i < 80 && WiFi.status() != WL_CONNECTED; i++)
+            delay(100); // รอได้สูงสุด ~8 วิ
+        Serial.println(WiFi.status() == WL_CONNECTED ? "[WiFi] reconnected" : "[WiFi] not yet (iotWebConf will retry)");
         bleQuiet = false;
         wantConnect = false;
         connecting = false;
-        Serial.println(ok ? "[BLE] BMS ready, WiFi resuming" : "[BLE] connect failed, WiFi resuming");
+        Serial.println(ok ? "[BLE] BMS ready, WiFi resuming (heap=" + String(ESP.getFreeHeap()) + ")" : "[BLE] connect failed, WiFi resuming (heap=" + String(ESP.getFreeHeap()) + ")");
         if (!ok)
             afterConnectAttempt(false); // ล้างสถานะ + ให้เริ่มสแกนใหม่ทันที
     }
