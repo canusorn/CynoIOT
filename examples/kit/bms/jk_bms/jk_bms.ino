@@ -65,6 +65,7 @@ const uint8_t JK_ACK_HEADER[4] = {0xaa, 0x55, 0x90, 0xeb};   // header เฟร
 #define JK_RESCAN_INTERVAL 15000UL // สแกนใหม่ทุก 15 วินาทีเมื่อยังไม่เชื่อมต่อ
 #define JK_POLL_INTERVAL 5000UL    // ส่งคำสั่งขอข้อมูล (ถ้าจำเป็น) / ส่งขึ้นเว็บทุก 5 วินาที
 #define JK_CELL_TIMEOUT 15000UL    // ถ้าไม่ได้เฟรม cell info นาน 15 วินาที ถือว่าข้อมูลค้าง
+#define JK_MQTT_WATCHDOG 600000UL  // ถ้า MQTT หลุดนานเกิน 10 นาที (ทั้งที่ WiFi ต่ออยู่) ให้รีบูตกู้ TLS/stack
 #define JK_CONNECT_TIMEOUT 10000UL // เวลารอหา BMS ต่อการพยายามเชื่อมต่อ 1 ครั้ง (ส่งเข้า NimBLE setConnectTimeout, หน่วย ms)
 #define JK_CONNECT_RETRIES 2          // จำนวนครั้งที่ NimBLE ลองใหม่เมื่อเชื่อมต่อไม่ติด
 #define JK_CONNECT_WATCHDOG (JK_CONNECT_TIMEOUT * (JK_CONNECT_RETRIES + 1) + 5000UL) // watchdog ของ loop ต้องยาวกว่าเวลารวมของ NimBLE
@@ -260,6 +261,8 @@ float cellVolt[MAX_CELLS];                           // แรงดันแต
 float cellMin = NAN, cellMax = NAN, cellDelta = NAN; // min/max/ส่วนต่างของ cell
 uint32_t balanceMask = 0;                            // บิต cell ที่กำลัง balance (จาก cellMask)
 uint8_t registeredCells = 0; // จำนวนตัวแปร c1..cN ที่ลงทะเบียนกับ Cynoiot แล้ว
+bool mqttEverConnected = false;     // เคยต่อ MQTT สำเร็จแล้วหรือยัง (ตั้งแต่บูต)
+unsigned long lastMqttOkMillis = 0; // เวลาล่าสุดที่ MQTT ออนไลน์
 String deviceId = "";
 
 // buffer สำหรับประกอบ notification ย่อย ๆ เป็นเฟรมเดียว
@@ -1266,6 +1269,18 @@ void loop()
     if (now - previousMillis >= JK_POLL_INTERVAL)
     {
         previousMillis = now;
+        // watchdog: เคยออนไลน์แล้วแต่ MQTT หลุดนานเกิน 10 นาที (ทั้งที่ WiFi ต่ออยู่) -> รีบูตกู้ TLS/stack
+        if (iot.status())
+        {
+            mqttEverConnected = true;
+            lastMqttOkMillis = now;
+        }
+        else if (mqttEverConnected && now - lastMqttOkMillis > JK_MQTT_WATCHDOG)
+        {
+            Serial.println("[WATCHDOG] MQTT down > 10 min while WiFi up, rebooting");
+            delay(100);
+            ESP.restart();
+        }
         if (bmsConnected)
         {
             // BMS สตรีม cell info มาเองทุก ~1 วินาที ถ้าไม่ได้เฟรมนาน 15 วินาที ให้ส่งคำสั่งเตือน
