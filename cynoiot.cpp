@@ -463,13 +463,17 @@ void Cynoiot::attemptMqttReconnect()
     uint8_t arrayLength = getClientId().length() + 1;
     char clientID[arrayLength];
     getClientId().toCharArray(clientID, arrayLength);
-    client.connect(clientID, _email.c_str(), this->_secret);
+    bool ok = client.connect(clientID, _email.c_str(), this->_secret);
 
 #ifdef CYNOIOT_DEBUG
     uint32_t timetoconnect = millis() - reconnectStart;
     if (timetoconnect > 250)
     {
       DEBUGLN("Reconnect attempt time: " + String(timetoconnect) + " ms");
+    }
+    if (!ok)
+    {
+      DEBUGLN("MQTT connect FAILED err=" + String((int)client.lastError()) + " heap=" + String(ESP.getFreeHeap()));
     }
 #endif
   }
