@@ -18,7 +18,7 @@
 
 #endif
 
-#define IOTVERSION "1.1.0"
+#define IOTVERSION "1.1.1"
 
 #ifndef DEFAULT_SERVER
 #define DEFAULT_SERVER "cynoiot.com"
@@ -56,6 +56,21 @@ private:
   uint8_t _templateVersion = 0;
   EventCallbackFunction _eventCallback = NULL; // Store the callback function
   bool _initRequested = false; // Flag to track if init data has been requested
+  int _lastMqttErr = 0;        // error code ล่าสุดของการ connect MQTT ที่ล้มเหลว (0 = สำเร็จ)
+  uint32_t _lastMqttHeap = 0;  // free heap ตอนที่ connect MQTT ล้มเหลวล่าสุด
+  bool _mqttEverConnected = false; // เคยเชื่อมต่อ server สำเร็จแล้วตั้งแต่บูต
+  uint32_t _lastMqttOk = 0;    // millis() ล่าสุดที่ยังเชื่อมต่อ server อยู่
+  uint32_t _mqttRestartTime = 0; // รีสตาร์ทถ้าติดต่อ server ไม่ได้นานเกินนี้ (ms), 0 = ปิด
+  struct MqttWdRecord
+  {
+    uint32_t magic;
+    uint32_t count;
+    int32_t err;
+    uint32_t heap;
+    uint32_t reported;
+  };
+  MqttWdRecord wdRecordRead();
+  void wdRecordWrite(MqttWdRecord rec);
 
   void attemptMqttReconnect();
   String getPublishTopic();
@@ -134,6 +149,12 @@ public:
   uint8_t getSecond();
 
   void printTimeDetails();
+
+  void setRestartTime(uint32_t ms); // รีสตาร์ทอัตโนมัติถ้าติดต่อ server ไม่ได้นานเกิน ms (0 = ปิด)
+  int lastMqttError();              // error code ของการ connect MQTT ที่ล้มเหลวล่าสุด (0 = สำเร็จ)
+  uint32_t lastMqttHeap();          // free heap ตอน connect ล้มเหลวล่าสุด
+  uint32_t mqttWatchdogCount();     // จำนวนครั้งที่ watchdog รีสตาร์ท (เก็บใน EEPROM, อยู่รอดข้ามการรีสตาร์ท)
+  void debugPublish(String payload); // ส่งข้อความ debug ไปที่ topic /{clientId}/iot.debug
 };
 
 // for set debug mode

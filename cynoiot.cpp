@@ -28,6 +28,13 @@ String automationList;
 String needOTA = "";
 String lastMsgPublish = "";
 
+// จุดเก็บสถิติ watchdog ใน EEPROM (ข้ามโปรเจกต์ใช้ร่วมกัน, เลี่ยง 511 ที่ OTA flag ใช้)
+// โปรเจกต์ที่เก็บข้อมูลของตัวเองชนตำแหน่งนี้ ให้ define MQTT_WD_EEPROM_ADDR ทับก่อน include cynoiot.h
+#ifndef MQTT_WD_EEPROM_ADDR
+#define MQTT_WD_EEPROM_ADDR 480
+#endif
+#define MQTT_WD_MAGIC 0x57443130UL
+
 #ifdef ESP8266
 #define MSG_BUFFER_SIZE 5
 #elif defined(ESP32)
@@ -464,6 +471,8 @@ void Cynoiot::attemptMqttReconnect()
     char clientID[arrayLength];
     getClientId().toCharArray(clientID, arrayLength);
     bool ok = client.connect(clientID, _email.c_str(), this->_secret);
+    this->_lastMqttErr = ok ? 0 : (int)client.lastError();
+    this->_lastMqttHeap = ESP.getFreeHeap();
 
 #ifdef CYNOIOT_DEBUG
     uint32_t timetoconnect = millis() - reconnectStart;
@@ -473,7 +482,7 @@ void Cynoiot::attemptMqttReconnect()
     }
     if (!ok)
     {
-      DEBUGLN("MQTT connect FAILED err=" + String((int)client.lastError()) + " heap=" + String(ESP.getFreeHeap()));
+      DEBUGLN("MQTT connect FAILED err=" + String(this->_lastMqttErr) + " heap=" + String(this->_lastMqttHeap));
     }
 #endif
   }
@@ -517,6 +526,46 @@ void Cynoiot::handle()
     checkSubscription();
     checkUpdateTimestamps();
 
+    // watchdog: รีสตาร์ทเมื่อติดต่อ server ไม่ได้นานเกินเวลาที่โปรเจกต์กำหนด (setRestartTime)
+    if (status())
+    {
+      if (!_mqttEverConnected)
+      {
+        _mqttEverConnected = true;
+        // กลับมาออนไลน์ได้แล้ว: รายงาน incident ค้างไว้ใน EEPROM ไปที่ iot.debug (ถ้ายังไม่ได้ส่ง)
+        MqttWdRecord rec = wdRecordRead();
+        if (rec.magic == MQTT_WD_MAGIC && rec.count > 0 && rec.reported == 0)
+        {
+          String payload = String("{\"msg\":\"mqtt watchdog restart\",\"count\":") + rec.count +
+                           ",\"err\":" + rec.err + ",\"heap\":" + rec.heap + "}";
+          debugPublish(payload);
+          rec.reported = 1;
+          wdRecordWrite(rec);
+          DEBUGLN("MQTT watchdog report sent: count=" + String(rec.count) + " err=" + String(rec.err) + " heap=" + String(rec.heap));
+        }
+      }
+      _lastMqttOk = millis();
+    }
+    else if (_mqttRestartTime > 0 && _mqttEverConnected && millis() - _lastMqttOk > _mqttRestartTime)
+    {
+      MqttWdRecord rec = wdRecordRead();
+      if (rec.magic != MQTT_WD_MAGIC)
+      {
+        rec.count = 0;
+        rec.err = 0;
+        rec.heap = 0;
+        rec.reported = 1;
+      }
+      rec.count++;
+      rec.err = _lastMqttErr;
+      rec.heap = _lastMqttHeap;
+      rec.reported = 0;
+      wdRecordWrite(rec);
+      DEBUGLN("MQTT watchdog: server unreachable > " + String(_mqttRestartTime) + " ms, restarting (count=" + String(rec.count) + " err=" + String(rec.err) + " heap=" + String(rec.heap) + ")");
+      delay(100);
+      ESP.restart();
+    }
+
     handleTimestamp();
     checkAutomationTimeouts(); // Check for automation timeouts
 
@@ -557,6 +606,59 @@ void Cynoiot::handle()
   {
     attemptMqttReconnect();
   }
+}
+
+// ---------- MQTT watchdog + debug ----------
+void Cynoiot::setRestartTime(uint32_t ms)
+{
+  this->_mqttRestartTime = ms;
+}
+
+int Cynoiot::lastMqttError()
+{
+  return this->_lastMqttErr;
+}
+
+uint32_t Cynoiot::lastMqttHeap()
+{
+  return this->_lastMqttHeap;
+}
+
+uint32_t Cynoiot::mqttWatchdogCount()
+{
+  MqttWdRecord rec = wdRecordRead();
+  if (rec.magic != MQTT_WD_MAGIC)
+    return 0;
+  return rec.count;
+}
+
+void Cynoiot::debugPublish(String payload)
+{
+  if (!status())
+    return;
+  String topic = String("/" + getClientId() + "/iot.debug");
+  uint16_t topicLen = topic.length() + 1;
+  char topic_c[topicLen];
+  topic.toCharArray(topic_c, topicLen);
+  uint16_t payloadLen = payload.length() + 1;
+  char payload_c[payloadLen];
+  payload.toCharArray(payload_c, payloadLen);
+  client.publish(topic_c, payload_c);
+}
+
+Cynoiot::MqttWdRecord Cynoiot::wdRecordRead()
+{
+  MqttWdRecord rec;
+  EEPROM.begin(512);
+  EEPROM.get(MQTT_WD_EEPROM_ADDR, rec);
+  return rec;
+}
+
+void Cynoiot::wdRecordWrite(MqttWdRecord rec)
+{
+  EEPROM.begin(512);
+  EEPROM.put(MQTT_WD_EEPROM_ADDR, rec);
+  EEPROM.commit();
 }
 
 void Cynoiot::checkUpdateTimestamps()
