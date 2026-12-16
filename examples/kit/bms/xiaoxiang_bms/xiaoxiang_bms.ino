@@ -97,8 +97,7 @@
 #define XX_REPLY_TIMEOUT 1500UL     // ถ้าส่งคำสั่งแล้วไม่ตอบใน 1.5 วินาที ถือว่าคำสั่งหาย
 #define XX_PUBLISH_INTERVAL 5000UL  // ส่งค่าขึ้นเว็บ / อัปเดตจอทุก 5 วินาที
 #define XX_DATA_TIMEOUT 15000UL     // ถ้าไม่ได้ข้อมูลใหม่นาน 15 วินาที ถือว่าข้อมูลค้าง
-#define XX_MQTT_WATCHDOG 600000UL   // ถ้า MQTT หลุดนานเกิน 10 นาที (ทั้งที่ WiFi ต่ออยู่) ให้รีบูตกู้ TLS/stack
-#define WD_EEPROM_ADDR (EEPROM_SIZE - 8) // จุดเก็บจำนวนครั้งที่ watchdog รีบูต (ท้าย EEPROM เลี่ยง config ของ IotWebConf)
+#define MQTT_RESTART_TIME 600000UL  // รีสตาร์ทอัตโนมัติถ้าติดต่อ server ไม่ได้นานเกินนี้ (ส่งให้ iot.setRestartTime ตอน setup, 0 = ปิด)
 #define XX_CONNECT_TIMEOUT 10000UL  // เวลาสูงสุดของการ connect 1 ครั้ง (ส่งเข้า Bluedroid connect(), หน่วย ms)
 #define XX_FIRST_REQUEST_DELAY 500UL // รอหลัง subscribe ก่อนส่งคำสั่งแรก (โมดูลบางตัวต้องให้เวลา)
 
@@ -299,8 +298,6 @@ float cellMin = NAN, cellMax = NAN, cellDelta = NAN;
 float cellVolt[MAX_CELLS]; // แรงดันแต่ละ cell (V)
 uint8_t cellCount = 0;
 uint8_t registeredCells = 0; // จำนวนตัวแปร c1..cN ที่ลงทะเบียนกับ Cynoiot แล้ว
-bool mqttEverConnected = false;     // เคยต่อ MQTT สำเร็จแล้วหรือยัง (ตั้งแต่บูต)
-unsigned long lastMqttOkMillis = 0; // เวลาล่าสุดที่ MQTT ออนไลน์
 uint8_t ntcCount = 0;
 uint8_t mosChargeOn = 0, mosDischargeOn = 0; // สถานะ MOS (1 = เปิด)
 uint16_t protectionBits = 0; // bitfield การป้องกัน (0 = ไม่มีการป้องกันทำงาน)
@@ -1403,6 +1400,7 @@ void iotSetup()
 
     const uint8_t version = 1;             // เวอร์ชั่นโปรเจคนี้
     iot.setTemplate("xiaoxiang_bms", version); // เลือกเทมเพลตแดชบอร์ด
+    iot.setRestartTime(MQTT_RESTART_TIME); // รีสตาร์ทอัตโนมัติถ้าติดต่อ server ไม่ได้นานเกิน MQTT_RESTART_TIME
 
     Serial.println("ClinetID:" + String(iot.getClientId()));
 }
@@ -1463,7 +1461,7 @@ void setup()
     {
         Serial.println("[EEPROM] no saved BMS (เลือกจากหน้าเว็บเพื่อจำถาวร)");
     }
-    Serial.println("[WATCHDOG] past reboots: " + String([]() { uint32_t n; EEPROM.begin(EEPROM_SIZE); EEPROM.get(WD_EEPROM_ADDR, n); return n; }()));
+    Serial.println("[WATCHDOG] past reboots: " + String(iot.mqttWatchdogCount()));
 
     // ---------- bootstrap: สแกน + เชื่อมต่อ BMS ก่อน WiFi (blocking ได้เพราะยังอยู่ใน setup) ----------
     {
@@ -1671,23 +1669,6 @@ void loop()
     if (now - previousMillis >= XX_PUBLISH_INTERVAL)
     {
         previousMillis = now;
-        // watchdog: เคยออนไลน์แล้วแต่ MQTT หลุดนานเกิน 10 นาที (ทั้งที่ WiFi ต่ออยู่) -> รีบูตกู้ TLS/stack
-        if (iot.status())
-        {
-            mqttEverConnected = true;
-            lastMqttOkMillis = now;
-        }
-        else if (mqttEverConnected && now - lastMqttOkMillis > XX_MQTT_WATCHDOG)
-        {
-            uint32_t n;
-            EEPROM.begin(EEPROM_SIZE);
-            EEPROM.get(WD_EEPROM_ADDR, n);
-            EEPROM.put(WD_EEPROM_ADDR, n + 1);
-            EEPROM.commit();
-            Serial.println("[WATCHDOG] MQTT down > 10 min while WiFi up, rebooting (#" + String(n + 1) + ")");
-            delay(100);
-            ESP.restart();
-        }
         if (bmsConnected)
         {
             // ถ้าไม่ได้ข้อมูลใหม่นานเกิน XX_DATA_TIMEOUT ถือว่าข้อมูลค้าง (BMS อาจหลุดแบบเงียบ)
