@@ -66,6 +66,7 @@ const uint8_t JK_ACK_HEADER[4] = {0xaa, 0x55, 0x90, 0xeb};   // header เฟร
 #define JK_POLL_INTERVAL 5000UL    // ส่งคำสั่งขอข้อมูล (ถ้าจำเป็น) / ส่งขึ้นเว็บทุก 5 วินาที
 #define JK_CELL_TIMEOUT 15000UL    // ถ้าไม่ได้เฟรม cell info นาน 15 วินาที ถือว่าข้อมูลค้าง
 #define JK_MQTT_WATCHDOG 600000UL  // ถ้า MQTT หลุดนานเกิน 10 นาที (ทั้งที่ WiFi ต่ออยู่) ให้รีบูตกู้ TLS/stack
+#define WD_EEPROM_ADDR (EEPROM_SIZE - 8) // จุดเก็บจำนวนครั้งที่ watchdog รีบูต (ท้าย EEPROM เลี่ยง config ของ IotWebConf)
 #define JK_CONNECT_TIMEOUT 10000UL // เวลารอหา BMS ต่อการพยายามเชื่อมต่อ 1 ครั้ง (ส่งเข้า NimBLE setConnectTimeout, หน่วย ms)
 #define JK_CONNECT_RETRIES 2          // จำนวนครั้งที่ NimBLE ลองใหม่เมื่อเชื่อมต่อไม่ติด
 #define JK_CONNECT_WATCHDOG (JK_CONNECT_TIMEOUT * (JK_CONNECT_RETRIES + 1) + 5000UL) // watchdog ของ loop ต้องยาวกว่าเวลารวมของ NimBLE
@@ -431,8 +432,8 @@ const char htmlTemplate[] PROGMEM = R"rawliteral(
         <button type='button' onclick="location.href='/reboot';">รีบูทอุปกรณ์</button>
     </div>
     <script>
-    function esc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
-    function render(d){
+    var esc=(s)=>{return String(s).replace(/[&<>"']/g,(c)=>{return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+    var render=(d)=>{
         var box=document.getElementById('bmsbox');
         var h='';
         if(d.connected){
@@ -458,18 +459,18 @@ const char htmlTemplate[] PROGMEM = R"rawliteral(
         h+='<p class="muted">'+esc(d.scanstate||'')+'</p>';
         box.innerHTML=h;
     }
-    function rescan(){
+    var rescan=()=>{
         var b=document.getElementById('bmsbox');
         if(b){b.innerHTML='<p>กำลังสแกนหา BMS...</p>';}
         fetch('/rescan').then(load).catch(load);
     }
-    function load(){
-        fetch('/bmsjson').then(r=>r.json()).then(render).catch(function(){
+    var load=()=>{
+        fetch('/bmsjson').then(r=>r.json()).then(render).catch(()=>{
             document.getElementById('bmsbox').innerHTML='<p>ไม่สามารถโหลดข้อมูล BMS</p>';
         });
     }
-    function loadValues(){
-        fetch('/bmsvalues').then(r=>r.json()).then(function(d){
+    var loadValues=()=>{
+        fetch('/bmsvalues').then(r=>r.json()).then((d)=>{
             var m={'v':'volt','i':'curr','p':'power','soc':'soc','t':'temp','c':'cap'};
             for(var k in m){
                 var e=document.getElementById(k);
@@ -489,7 +490,7 @@ const char htmlTemplate[] PROGMEM = R"rawliteral(
                     cl.innerHTML='<li class="muted">ยังไม่มีข้อมูล cell</li>';
                 }
             }
-        }).catch(function(){});
+        }).catch(()=>{});
     }
     load(); loadValues();
     setInterval(load, 3000);
@@ -1189,6 +1190,7 @@ void setup()
     {
         Serial.println("[EEPROM] saved BMS suffix: " + String(savedSuffix[2], HEX) + ":" + String(savedSuffix[1], HEX) + ":" + String(savedSuffix[0], HEX));
     }
+    Serial.println("[WATCHDOG] past reboots: " + String([]() { uint32_t n; EEPROM.begin(EEPROM_SIZE); EEPROM.get(WD_EEPROM_ADDR, n); return n; }()));
     // เริ่มสแกนรอบแรกใน loop() หลัง WiFi เริ่มทำงานแล้ว (BLE กับ WiFi ใช้ radio ร่วมกัน)
     lastScanMillis = millis() - JK_RESCAN_INTERVAL;
 
@@ -1277,7 +1279,12 @@ void loop()
         }
         else if (mqttEverConnected && now - lastMqttOkMillis > JK_MQTT_WATCHDOG)
         {
-            Serial.println("[WATCHDOG] MQTT down > 10 min while WiFi up, rebooting");
+            uint32_t n;
+            EEPROM.begin(EEPROM_SIZE);
+            EEPROM.get(WD_EEPROM_ADDR, n);
+            EEPROM.put(WD_EEPROM_ADDR, n + 1);
+            EEPROM.commit();
+            Serial.println("[WATCHDOG] MQTT down > 10 min while WiFi up, rebooting (#" + String(n + 1) + ")");
             delay(100);
             ESP.restart();
         }
