@@ -510,24 +510,23 @@ void Cynoiot::handle()
     }
   }
 
-  if (WiFi.status() != WL_CONNECTED)
+  bool wifiUp = (WiFi.status() == WL_CONNECTED);
+
+  if (wifiUp)
   {
-    return;
+    client.loop();
   }
 
-  client.loop();
-
-  // run every 1 second
+  // run every 1 second (ทำงานแม้ WiFi หาย เพื่อให้ watchdog จับเคส WiFi หลุดได้ด้วย)
   uint32_t currentTime = millis();
   if (currentTime - previousTime >= 1000)
   {
     previousTime = currentTime;
 
-    checkSubscription();
-    checkUpdateTimestamps();
-
-    // watchdog: รีสตาร์ทเมื่อติดต่อ server ไม่ได้นานเกินเวลาที่โปรเจกต์กำหนด (setRestartTime)
-    if (status())
+    // watchdog: รีสตาร์ทเมื่อ server ไม่ถึงนานเกินเวลาที่โปรเจกต์กำหนด (setRestartTime)
+    // นับทั้งเคส MQTT หลุด และเคส WiFi หาย (WiFi หาย = server ไม่ถึงเหมือนกัน
+    // ไม่งั้นไฟดับ/เราเตอร์รีเซ็ตแล้วบอร์ดจะค้างออฟไลน์ตลอดจนต้องรีเซ็ตเอง)
+    if (wifiUp && status())
     {
       if (!_mqttEverConnected)
       {
@@ -557,7 +556,8 @@ void Cynoiot::handle()
         rec.reported = 1;
       }
       rec.count++;
-      rec.err = _lastMqttErr;
+      // err = -1 คือเคส WiFi หลุด (ไม่ได้พยายาม connect MQTT เลย จึงไม่มี error ใหม่)
+      rec.err = wifiUp ? _lastMqttErr : -1;
       rec.heap = _lastMqttHeap;
       rec.reported = 0;
       wdRecordWrite(rec);
@@ -566,27 +566,32 @@ void Cynoiot::handle()
       ESP.restart();
     }
 
-    handleTimestamp();
-    checkAutomationTimeouts(); // Check for automation timeouts
-
-    // Resend buffered messages every 60 seconds
-    if (currentTime - lastResendTime >= 60000)
+    if (wifiUp)
     {
-      lastResendTime = currentTime;
-      for (int i = 0; i < msgBufferCount; i++)
+      checkSubscription();
+      checkUpdateTimestamps();
+      handleTimestamp();
+      checkAutomationTimeouts(); // Check for automation timeouts
+
+      // Resend buffered messages every 60 seconds
+      if (currentTime - lastResendTime >= 60000)
       {
-        if (msgBuffer[i].length() > 0 && topicBuffer[i].length() > 0)
+        lastResendTime = currentTime;
+        for (int i = 0; i < msgBufferCount; i++)
         {
-          publish(msgBuffer[i], topicBuffer[i]);
-          DEBUGLN("Resent message: " + msgBuffer[i] + " to topic: " + topicBuffer[i]);
+          if (msgBuffer[i].length() > 0 && topicBuffer[i].length() > 0)
+          {
+            publish(msgBuffer[i], topicBuffer[i]);
+            DEBUGLN("Resent message: " + msgBuffer[i] + " to topic: " + topicBuffer[i]);
+          }
         }
       }
     }
+  }
 
-    // printTimeDetails();
-    // DEBUGLN((String)((weektimestamp % 86400) / 3600) + ":" +
-    // (String)(((weektimestamp % 86400) % 3600) / 60) + ":" +
-    // (String)(((weektimestamp % 86400) % 3600) % 60));
+  if (!wifiUp)
+  {
+    return;
   }
 
   // if subscriped flag
