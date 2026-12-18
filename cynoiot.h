@@ -31,6 +31,12 @@
 #define MAX_PUBLISH_TIME 500 // in ms
 #endif
 
+// จำนวนไบต์ของ JSON ต่อ 1 chunk ตอนส่ง dashboard ไป server (ต้องหาร 3 ลงตัว)
+// ต้องเว้นที่ใน MQTT buffer ให้พอดำเนินการ topic ~50 ไบต์ + header; ESP8266 ใช้ buffer 512
+#ifndef DASHBOARD_CHUNK_SIZE
+#define DASHBOARD_CHUNK_SIZE 384 // in bytes
+#endif
+
 #define CYNOIOT_DEBUG
 #define PORT 7458
 
@@ -54,6 +60,8 @@ private:
   String _template = "";
   String _server = DEFAULT_SERVER;
   uint8_t _templateVersion = 0;
+  String _dashboardString = "";
+  const char *_dashboard = NULL;
   EventCallbackFunction _eventCallback = NULL; // Store the callback function
   bool _initRequested = false; // Flag to track if init data has been requested
   int _lastMqttErr = 0;        // error code ล่าสุดของการ connect MQTT ที่ล้มเหลว (0 = สำเร็จ)
@@ -97,6 +105,7 @@ private:
   static void messageReceived(String &topic, String &payload);
 
   void templatePublish();
+  void dashboardPublish();
   void checkUpdateTimestamps();
   void requestInitData();
 
@@ -125,6 +134,13 @@ public:
 
   void setTemplate(String templateName);
   void setTemplate(String templateName, uint8_t version);
+
+  // ตั้งค่า dashboard เริ่มต้นเป็น JSON ส่งไปให้ server ตอนเชื่อมต่อ (ทับการใช้ setTemplate)
+  // JSON ต้องอยู่ในรูป {"vars": [...], "dashboard": [[...]]} ดูตัวอย่างใน examples/dashboard
+  // setDashboard(const char*) จะเก็บ pointer ไม่ copy สตริงต้องคงอยู่ตลอด (เช่น string literal)
+  void setDashboard(const char *dashboardJson);
+  // setDashboard(String) copy สตริงเก็บไว้ใน RAM
+  void setDashboard(String dashboardJson);
 
   void sendDeviceInfo();
 

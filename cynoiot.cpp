@@ -418,7 +418,11 @@ bool Cynoiot::connect(const char email[], const char server[])
     DEBUGLN("\nServer Connected!");
     this->_Subscribed = false;
 
-    templatePublish();
+    // dashboard จากบอร์ดมีลำดับความสำคัญสูงกว่าเทมเพลตแบบตั้งชื่อ
+    if (_dashboard != NULL)
+      dashboardPublish();
+    else
+      templatePublish();
 
     // ota status checking
     EEPROM.begin(512);
@@ -1261,6 +1265,63 @@ void Cynoiot::templatePublish()
     const char payload[2] = "0";
     client.publish(topic_c, payload);
   }
+}
+
+void Cynoiot::setDashboard(const char *dashboardJson)
+{
+  this->_dashboard = dashboardJson;
+  this->_dashboardString = "";
+}
+
+void Cynoiot::setDashboard(String dashboardJson)
+{
+  this->_dashboardString = dashboardJson;
+  this->_dashboard = this->_dashboardString.c_str();
+}
+
+// ส่ง dashboard JSON ไปที่ /{clientId}/template/dashboard/{index}/{total}
+// JSON ยาวเกิน MQTT buffer จึงต้องแบ่งเป็น chunk; server จะประกอบแล้วบันทึกเป็น dashboard เริ่มต้นของบอร์ด
+// chunk ที่ไม่ใช่ตัวสุดท้ายยาว DASHBOARD_CHUNK_SIZE พอดี (หาร 3 ลงตัว) เพื่อให้ server ต่อ base64 ได้ถูกต้อง
+void Cynoiot::dashboardPublish()
+{
+  if (_dashboard == NULL)
+    return;
+
+  size_t length = strlen(_dashboard);
+  if (length == 0)
+  return;
+
+  size_t total = (length + DASHBOARD_CHUNK_SIZE - 1) / DASHBOARD_CHUNK_SIZE;
+  // server รับได้สูงสุด 48 chunk ต่อการส่งหนึ่งครั้ง
+  if (total > 48)
+  {
+    DEBUGLN("Dashboard too large: " + String(length) + " bytes");
+    return;
+  }
+  char chunk[DASHBOARD_CHUNK_SIZE + 1];
+
+  for (size_t i = 0; i < total; i++)
+  {
+    size_t start = i * DASHBOARD_CHUNK_SIZE;
+    size_t chunkLength = min((size_t)(DASHBOARD_CHUNK_SIZE), length - start);
+
+    memcpy(chunk, _dashboard + start, chunkLength);
+    chunk[chunkLength] = '\0';
+
+    String topic = "/" + getClientId() + "/template/dashboard/" + String(i) + "/" + String(total);
+
+    if (!client.publish(topic.c_str(), chunk))
+    {
+      DEBUGLN("Dashboard publish failed at chunk " + String(i));
+      return;
+    }
+
+    // หลีกเลี่ยงชนกับ rate limit ของ server และให้ client ได้ process network
+    if (i + 1 < total)
+      delay(20);
+  }
+
+  DEBUGLN("Dashboard published: " + String(length) + " bytes in " + String(total) + " chunk(s)");
 }
 
 void Cynoiot::updateOTA(String otafile)
