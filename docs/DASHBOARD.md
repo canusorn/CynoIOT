@@ -50,6 +50,7 @@ iot.connect(email);
 | `ValueDisplay` | ชื่อตัวแปร (string) | `decimalPlaces` (ค่าเริ่มต้น 2), `name` |
 | `Gauge` | ชื่อตัวแปร (string) | `min` (0), `max` (100), `decimalPlaces` (2) |
 | `OverviewChart` | array ของชื่อตัวแปร | `name` |
+| `MultiValueDisplay` | array ของชื่อตัวแปร แสดงทุกค่าใน widget เดียว | `name`, `decimalPlaces` (2) |
 | `ControlGPIO` | array ของ `{ gpio, mode, value }` | `name` |
 | `Timer` | array ของตั้งเวลา | `name` |
 | `OutputCondition` | array ของเงื่อนไขอัตโนมัติ | `name` |
