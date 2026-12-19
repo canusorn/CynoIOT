@@ -49,6 +49,7 @@ iot.connect(email);
 |---|---|---|
 | `ValueDisplay` | ชื่อตัวแปร (string) | `decimalPlaces` (ค่าเริ่มต้น 2), `name` |
 | `Gauge` | ชื่อตัวแปร (string) | `min` (0), `max` (100), `decimalPlaces` (2) |
+| `Battery` | ชื่อตัวแปร (string) แสดงเป็นรูปแบตเตอรี่แนวนอน | `min` (0), `max` (100), `decimalPlaces` (2) |
 | `OverviewChart` | array ของชื่อตัวแปร | `name` |
 | `MultiValueDisplay` | array ของชื่อตัวแปร แสดงทุกค่าใน widget เดียว | `name`, `decimalPlaces` (2) |
 | `ControlGPIO` | array ของ `{ gpio, mode, value }` | `name` |
