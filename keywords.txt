@@ -22,3 +22,7 @@ getHour	KEYWORD2
 getMinute	KEYWORD2
 getSecond	KEYWORD2
 printTimeDetails    KEYWORD2
+addDeviceLink	KEYWORD2
+setDeviceCallback	KEYWORD2
+readDevice	KEYWORD2
+getDeviceLinkStatus	KEYWORD2

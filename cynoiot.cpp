@@ -45,6 +45,15 @@ String topicBuffer[MSG_BUFFER_SIZE];
 uint8_t msgBufferCount = 0;
 uint32_t lastResendTime = 0;
 
+// ค่าที่ได้รับจากอุปกรณ์อื่น รอส่งเข้า callback ใน handle() (ห้ามเรียก callback ใน messageReceived)
+struct LinkEvent
+{
+  uint8_t link;
+  String key; // ว่าง = ช่องว่าง
+  float value;
+};
+LinkEvent linkEvent[MAX_DEVICE_VALUES];
+
 #ifdef ESP8266
 #define MAXTIMER 20
 #elif defined(ESP32)
@@ -514,6 +523,8 @@ void Cynoiot::handle()
     }
   }
 
+  processDeviceLinks();
+
   bool wifiUp = (WiFi.status() == WL_CONNECTED);
 
   if (wifiUp)
@@ -703,6 +714,7 @@ bool Cynoiot::subscribe()
     pub2SubTime = 0;
     requestInitData(); // Request init data after successful subscription
     sendDeviceInfo();  // Send device info after successful subscription
+    requestDeviceLinks(); // ขออ่านค่าจากอุปกรณ์อื่นที่ตั้งไว้ด้วย addDeviceLink
     return true;
   }
   else
@@ -1158,6 +1170,16 @@ void Cynoiot::messageReceived(String &topic, String &payload)
 
     automationList = payload;
   }
+  else if (topic == "/" + _clientid + "/link/data")
+  {
+    // ค่าจากอุปกรณ์อื่น: <espid>:<key>:<value>[,<key>:<value>...]
+    cynoiotInstance.queueLinkData(payload);
+  }
+  else if (topic == "/" + _clientid + "/link/status")
+  {
+    // ผลการขออ่านค่า: <espid>:<pending|approved|denied>
+    cynoiotInstance.setLinkStatus(payload);
+  }
   else if (topic.startsWith("/" + _clientid + "/timer"))
   {
     DEBUGLN("Update new timer : " + payload);
@@ -1182,6 +1204,10 @@ void Cynoiot::messageReceived(String &topic, String &payload)
     DEBUGLN("EEPROM reset complete");
     delay(1000);
     ESP.restart();
+  }
+  else if (topic.startsWith("/" + _clientid + "/link/"))
+  {
+    // คำขออ่านค่าที่เราส่งเองวนกลับมา (echo) หรือข้อความ link แบบอื่น ไม่ต้องทำอะไร
   }
   else
   {
@@ -1878,4 +1904,246 @@ void Cynoiot::removeBufferEntry(const String &prefix)
       break;
     }
   }
+}
+
+// ---------- Device link: รับค่าจากอุปกรณ์อื่นใน user เดียวกัน ----------
+
+int8_t Cynoiot::findDeviceLink(const String &espid)
+{
+  for (uint8_t i = 0; i < _numLinks; i++)
+  {
+    if (_linkEspid[i] == espid)
+      return i;
+  }
+  return -1;
+}
+
+// espid และชื่อตัวแปรห้ามมี : และ , เพราะใช้เป็นตัวคั่นใน payload
+static bool linkTokenValid(const String &token)
+{
+  return token.length() > 0 && token.length() <= 32 &&
+         token.indexOf(':') == -1 && token.indexOf(',') == -1 &&
+         token.indexOf(' ') == -1;
+}
+
+bool Cynoiot::addDeviceLinkKeys(const String &espid, const String &keys)
+{
+  if (!linkTokenValid(espid) || espid == getClientId() || keys.length() == 0)
+  {
+    DEBUGLN("addDeviceLink: invalid espid or key");
+    return false;
+  }
+
+  int8_t index = findDeviceLink(espid);
+  if (index < 0)
+  {
+    if (_numLinks >= MAX_DEVICE_LINKS)
+    {
+      DEBUGLN("addDeviceLink: link list full");
+      return false;
+    }
+    index = _numLinks;
+    _numLinks++;
+    _linkEspid[index] = espid;
+    _linkStatus[index] = 0;
+  }
+
+  if (_linkKeys[index] != keys)
+  {
+    _linkKeys[index] = keys;
+    _linkStatus[index] = 0; // ตัวแปรเปลี่ยน ต้องรอ server ตอบสถานะใหม่
+  }
+  _linksDirty = true;
+  return true;
+}
+
+bool Cynoiot::addDeviceLink(String espid, String key)
+{
+  if (!linkTokenValid(key))
+  {
+    DEBUGLN("addDeviceLink: invalid key");
+    return false;
+  }
+  return addDeviceLinkKeys(espid, key);
+}
+
+bool Cynoiot::addDeviceLink(String espid, String key[], uint8_t numKeys)
+{
+  String keys = "";
+  for (uint8_t i = 0; i < numKeys; i++)
+  {
+    if (!linkTokenValid(key[i]))
+    {
+      DEBUGLN("addDeviceLink: invalid key");
+      return false;
+    }
+    if (i)
+      keys += ",";
+    keys += key[i];
+  }
+  return addDeviceLinkKeys(espid, keys);
+}
+
+// ส่งคำขออ่านค่าไปที่ /<clientId>/link/request ทุก link ที่ตั้งไว้ (เรียกทุกครั้งที่ subscribe สำเร็จ)
+void Cynoiot::requestDeviceLinks()
+{
+  _linksDirty = false;
+  for (uint8_t i = 0; i < _numLinks; i++)
+  {
+    DEBUGLN("Request device link: " + _linkEspid[i] + " -> " + _linkKeys[i]);
+    publish(_linkEspid[i] + ":" + _linkKeys[i], "/" + getClientId() + "/link/request");
+  }
+}
+
+// ถูกเรียกจาก messageReceived เมื่อได้รับ /<clientId>/link/data
+// payload: <espid>:<key>:<value>[,<key>:<value>...]
+void Cynoiot::queueLinkData(const String &payload)
+{
+  int firstColon = payload.indexOf(':');
+  if (firstColon <= 0)
+    return;
+
+  int8_t link = findDeviceLink(payload.substring(0, firstColon));
+  if (link < 0)
+    return;
+
+  int pos = firstColon + 1;
+  while (pos > 0 && pos < (int)payload.length())
+  {
+    int nextComma = payload.indexOf(',', pos);
+    String pair = payload.substring(pos, nextComma == -1 ? (int)payload.length() : nextComma);
+    int colon = pair.indexOf(':');
+    pos = nextComma == -1 ? -1 : nextComma + 1;
+
+    if (colon <= 0)
+      continue;
+
+    String key = pair.substring(0, colon);
+    float value = pair.substring(colon + 1).toFloat();
+
+    // ถ้าตัวแปรนี้รออยู่ในคิวอยู่แล้วให้เอาค่าล่าสุดทับ ไม่งั้นหาช่องว่าง
+    uint8_t slot = LINK_BUFFER_SIZE;
+    for (uint8_t i = 0; i < LINK_BUFFER_SIZE; i++)
+    {
+      if (linkEvent[i].key.length() == 0)
+      {
+        if (slot == LINK_BUFFER_SIZE)
+          slot = i;
+        continue;
+      }
+      if (linkEvent[i].link == link && linkEvent[i].key == key)
+      {
+        slot = i;
+        break;
+      }
+    }
+
+    if (slot == LINK_BUFFER_SIZE)
+    {
+      DEBUGLN("Device link buffer full, dropping value: " + key);
+      continue;
+    }
+
+    linkEvent[slot].link = link;
+    linkEvent[slot].key = key;
+    linkEvent[slot].value = value;
+  }
+}
+
+// ถูกเรียกจาก messageReceived เมื่อได้รับ /<clientId>/link/status
+// payload: <espid>:<pending|approved|denied>
+void Cynoiot::setLinkStatus(const String &payload)
+{
+  int colon = payload.indexOf(':');
+  if (colon <= 0)
+    return;
+
+  int8_t link = findDeviceLink(payload.substring(0, colon));
+  if (link < 0)
+    return;
+
+  String status = payload.substring(colon + 1);
+  _linkStatus[link] = status == "approved" ? 'a' : status == "denied" ? 'd' : status == "pending" ? 'p' : 0;
+  DEBUGLN("Device link " + _linkEspid[link] + " is " + status);
+}
+
+void Cynoiot::storeDeviceValue(uint8_t link, const String &key, float value)
+{
+  uint8_t slot = MAX_DEVICE_VALUES;
+  for (uint8_t i = 0; i < MAX_DEVICE_VALUES; i++)
+  {
+    if (_dvKey[i].length() == 0)
+    {
+      if (slot == MAX_DEVICE_VALUES)
+        slot = i;
+      continue;
+    }
+    if (_dvLink[i] == link && _dvKey[i] == key)
+    {
+      slot = i;
+      break;
+    }
+  }
+
+  if (slot == MAX_DEVICE_VALUES)
+  {
+    DEBUGLN("Device value store full, dropping value: " + key);
+    return;
+  }
+
+  _dvLink[slot] = link;
+  _dvKey[slot] = key;
+  _dvValue[slot] = value;
+}
+
+// เรียกจาก handle() ทุกรอบ: เก็บค่าล่าสุดและเรียก callback นอก MQTT callback
+void Cynoiot::processDeviceLinks()
+{
+  for (uint8_t i = 0; i < LINK_BUFFER_SIZE; i++)
+  {
+    if (linkEvent[i].key.length() == 0)
+      continue;
+
+    storeDeviceValue(linkEvent[i].link, linkEvent[i].key, linkEvent[i].value);
+
+    if (_deviceCallback != NULL)
+    {
+      _deviceCallback(_linkEspid[linkEvent[i].link], linkEvent[i].key, linkEvent[i].value);
+    }
+
+    linkEvent[i].key = "";
+  }
+
+  // มีการ addDeviceLink หลัง subscribe แล้ว ให้ส่งคำขอใหม่
+  if (_linksDirty && _Subscribed)
+  {
+    requestDeviceLinks();
+  }
+}
+
+void Cynoiot::setDeviceCallback(DeviceCallbackFunction callback)
+{
+  _deviceCallback = callback;
+}
+
+float Cynoiot::readDevice(String espid, String key)
+{
+  int8_t link = findDeviceLink(espid);
+  if (link < 0)
+    return NAN;
+
+  for (uint8_t i = 0; i < MAX_DEVICE_VALUES; i++)
+  {
+    if (_dvKey[i].length() && _dvLink[i] == link && _dvKey[i] == key)
+      return _dvValue[i];
+  }
+  return NAN;
+}
+
+String Cynoiot::getDeviceLinkStatus(String espid)
+{
+  int8_t link = findDeviceLink(espid);
+  if (link < 0 || _linkStatus[link] == 0)
+    return "";
+  return _linkStatus[link] == 'a' ? "approved" : _linkStatus[link] == 'd' ? "denied" : "pending";
 }

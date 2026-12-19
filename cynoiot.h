@@ -18,7 +18,7 @@
 
 #endif
 
-#define IOTVERSION "1.1.1"
+#define IOTVERSION "1.2.0"
 
 #ifndef DEFAULT_SERVER
 #define DEFAULT_SERVER "cynoiot.com"
@@ -37,11 +37,30 @@
 #define DASHBOARD_CHUNK_SIZE 384 // in bytes
 #endif
 
+// จำนวนอุปกรณ์อื่นสูงสุดที่ขออ่านค่าได้ (addDeviceLink) และจำนวนค่าที่เก็บค่าล่าสุดไว้ (readDevice)
+#ifndef MAX_DEVICE_LINKS
+#ifdef ESP8266
+#define MAX_DEVICE_LINKS 4
+#define MAX_DEVICE_VALUES 16
+#elif defined(ESP32)
+#define MAX_DEVICE_LINKS 8
+#define MAX_DEVICE_VALUES 32
+#endif
+#endif
+
+// จำนวนค่าจากอุปกรณ์อื่นที่รอส่งเข้า callback ได้ต่อรอบ handle()
+#ifndef LINK_BUFFER_SIZE
+#define LINK_BUFFER_SIZE MAX_DEVICE_VALUES
+#endif
+
 #define CYNOIOT_DEBUG
 #define PORT 7458
 
 // Define callback function type
 typedef void (*EventCallbackFunction)(String event, String value);
+
+// Callback ของค่าที่ได้รับจากอุปกรณ์อื่น: (espid ของอุปกรณ์ต้นทาง, ชื่อตัวแปร, ค่า)
+typedef void (*DeviceCallbackFunction)(String espid, String key, float value);
 
 class Cynoiot {
 
@@ -95,6 +114,25 @@ private:
   void checkAutomationTimeouts();
   void addBufferEntry(const String &payload, const String &topic);
   void removeBufferEntry(const String &prefix);
+
+  // ส่วนของ device link: รับค่าจากอุปกรณ์อื่นใน user เดียวกัน
+  int8_t findDeviceLink(const String &espid);
+  bool addDeviceLinkKeys(const String &espid, const String &keys);
+  void requestDeviceLinks();
+  void processDeviceLinks();
+  void storeDeviceValue(uint8_t link, const String &key, float value);
+  void queueLinkData(const String &payload); // ถูกเรียกจาก messageReceived
+  void setLinkStatus(const String &payload);  // ถูกเรียกจาก messageReceived
+
+  String _linkEspid[MAX_DEVICE_LINKS]; // espid ของอุปกรณ์ต้นทาง
+  String _linkKeys[MAX_DEVICE_LINKS];  // ตัวแปรที่ขออ่าน คั่นด้วย ,
+  char _linkStatus[MAX_DEVICE_LINKS];  // สถานะการอนุญาติ: 0 = ยังไม่ตอบ, p = pending, a = approved, d = denied
+  uint8_t _numLinks = 0;
+  bool _linksDirty = false;
+  DeviceCallbackFunction _deviceCallback = NULL;
+  uint8_t _dvLink[MAX_DEVICE_VALUES]; // ค่าล่าสุดจากอุปกรณ์อื่น: index ของ link + ชื่อตัวแปร + ค่า
+  String _dvKey[MAX_DEVICE_VALUES];
+  float _dvValue[MAX_DEVICE_VALUES];
 
 #ifdef ESP8266
   int getPinNumber(String pinId);
@@ -171,6 +209,22 @@ public:
   uint32_t lastMqttHeap();          // free heap ตอน connect ล้มเหลวล่าสุด
   uint32_t mqttWatchdogCount();     // จำนวนครั้งที่ watchdog รีสตาร์ท (เก็บใน EEPROM, อยู่รอดข้ามการรีสตาร์ท)
   void debugPublish(String payload); // ส่งข้อความ debug ไปที่ topic /{clientId}/iot.debug
+
+  // ---------- Device link: รับค่าจากอุปกรณ์อื่นใน user เดียวกัน ----------
+  // ขออ่านค่าตัวแปร keyname ของอุปกรณ์ espid อื่น (ต้องเป็นอุปกรณ์ใน user เดียวกัน)
+  // เจ้าของอุปกรณ์ต้นทางต้องกดอนุญาติในแท็บ "การอนุญาติ" บนหน้าเว็บก่อน ค่าจึงจะส่งมา
+  // เรียกได้ทั้งก่อนและหลัง connect() ดูตัวอย่างใน examples/device_link_receive
+  bool addDeviceLink(String espid, String key);
+  bool addDeviceLink(String espid, String key[], uint8_t numKeys);
+
+  // ตั้งฟังก์ชันที่จะถูกเรียกเมื่อได้รับค่าใหม่จากอุปกรณ์อื่น: void callback(String espid, String key, float value)
+  void setDeviceCallback(DeviceCallbackFunction callback);
+
+  // อ่านค่าล่าสุดที่ได้รับจากอุปกรณ์อื่น (คืน NAN ถ้ายังไม่เคยได้รับค่า ตรวจด้วย isnan())
+  float readDevice(String espid, String key);
+
+  // สถานะการอนุญาติของ link: "" = ยังไม่ตอบ, "pending" = รอเจ้าของตัดสินใจ, "approved" = อนุญาตแล้ว, "denied" = ปฏิเสธ
+  String getDeviceLinkStatus(String espid);
 };
 
 // for set debug mode
