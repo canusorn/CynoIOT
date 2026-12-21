@@ -1,4 +1,23 @@
 /*
+ * ===== วงจรการต่ออุปกรณ์ (Wiring) =====
+ * ตัวอย่างนี้เขียนสำหรับ ESP8266
+ * 1) เซนเซอร์ฝุ่น PMS7003 (UART TTL):
+ *    TX ของ PMS ── D4 (RX), RX ของ PMS <── D3 (TX)
+ *    VCC ── 5V, GND ── GND
+ *
+ * 2) เซนเซอร์ DHT11/DHT22 (3 ขา):
+ *    DATA ── D6, VCC ── 3.3V, GND ── GND (โมดูลส่วนใหญ่มี pull-up ในตัว)
+ *
+ * 3) จอ OLED SSD1306 I2C (0x3C):
+ *    VCC ── 3.3V, GND ── GND, SDA ── D2, SCL ── D1
+ *
+ *  ESP32: ถ้าต้องการใช้ ให้เปลี่ยน include และขาเป็น
+ *         PMS: RX=16, TX=18 | DHT: GPIO ใดก็ได้ | OLED: SDA=21, SCL=22
+ *
+ * ไฟเลี้ยง: USB 5V ที่บอร์ด
+ */
+
+/*
    -PMS7003-
    5V - VCC
    GND - GND

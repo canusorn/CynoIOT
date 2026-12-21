@@ -1,3 +1,31 @@
+/*
+ * ===== วงจรการต่ออุปกรณ์ (Wiring) =====
+ * 1) เซนเซอร์ดิน 7-in-1 (RS485 Modbus, address 1) ผ่านโมดูล MAX485:
+ *    ESP32            MAX485           เซนเซอร์ดิน (RS485)
+ *    GPIO23 (RX) <── RO                A ──── A
+ *    GPIO26 (TX) ──> DI                B ──── B
+ *    GPIO9 ────────> RE และ DE (เชื่อมรวมกัน)
+ *                         VCC ── 5V, GND ── GND
+ *    (ESP32-S2/S3: RO=18, DI=21, RE/DE=9 — ตามโค้ด)
+ *    (ESP8266: RO=D7, DI=D0, RE=D6, DE=D6 — ตามโค้ด)
+ *
+ * 2) ปั๊มน้ำผ่าน relay:
+ *    ESP32: PUMP (GPIO3) ──> IN ของ relay module
+ *    ESP8266: PUMP (D1) ──> IN ของ relay module
+ *    (โค้ดตั้งโหมด active-low เป็นค่าเริ่มต้น — ตรวจสอบโมดูลrelay)
+ *
+ * 3) จอ OLED SSD1306 I2C (0x3C):
+ *    ESP32: SDA ── GPIO21, SCL ── GPIO22  |  ESP8266: SDA ── D2, SCL ── D1
+ *    VCC ── 3.3V, GND ── GND
+ *
+ * 4) ปุ่มล้าง EEPROM (RSTPIN: ESP32=8, ESP8266=D8): กดเพื่อต่อลง GND
+ *
+ * ไฟเลี้ยง:
+ *   ESP32: USB 5V หรือ DC 5-12V ที่ขา VIN
+ *   เซนเซอร์ดิน: ต่อไฟตามสเปก (นิยม 12V) ผ่านอะแดปเตอร์แยก
+ *   ปั๊มน้ำ: ใช้กระแสสูง ให้แยกแหล่งจ่ายไฟ + ต่อ GND ร่วมกัน
+ */
+
 /* Smart Farming On/Off Control
  * Monitors soil sensors (humidity, temp, EC, pH, N, P, K) via RS485/Modbus
  * Controls a single water pump with auto/manual irrigation

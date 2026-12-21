@@ -1,4 +1,18 @@
 /*
+ * ===== วงจรการต่ออุปกรณ์ (Wiring) =====
+ * บอร์ด: ESP32-C3 + จอ OLED 0.42" (SSD1306 72x40, I2C address 0x3C)
+ *   จอ OLED: VCC ── 3.3V, GND ── GND, SDA ── GPIO5, SCL ── GPIO6
+ *   GPIO0: จัมเปอร์กับ GND ตอนเปิดเครื่องเพื่อล้าง EEPROM
+ *
+ * ไม่มีการต่อสายกับ Xiaoxiang BMS — เชื่อมต่อผ่าน Bluetooth LE
+ * (service FFF0 / char FFF1 notify, FFF2 write) ต้องอยู่ใกล้บอร์ด
+ *
+ * ไฟเลี้ยง:
+ *   ESP32-C3: USB 5V (พอร์ต USB ของบอร์ด)
+ *   Xiaoxiang BMS: ใช้ไฟจากระบบแบตเตอรี่ของตัว BMS เอง
+ */
+
+/*
    -Xiaoxiang BMS (BLE)-
    บอร์ด: ESP32-C3 0.42" OLED (SDA=GPIO5, SCL=GPIO6, I2C 0x3C)
    เชื่อมต่อ Xiaoxiang Smart BMS (8-24S, โมดูล BLE ชิป TI CC2541) ผ่าน Bluetooth LE

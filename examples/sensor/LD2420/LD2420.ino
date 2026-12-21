@@ -12,6 +12,8 @@
  * For ESP32 Wiring:
  * LD2420 Ot1  ----->   ESP32 RX2 (GPIO16)
  * LD2420 RX  ----->   ESP32 TX2 (GPIO17)
+ * LED (PWM fade):     ESP8266 D8 (GPIO15) / ESP32 GPIO2
+ *                     GPIO ── 220Ω ── LED(+) ── LED(-) ── GND
  *
  * Note: The LD2420 operates at 5V, but TX/RX pins are 3.3V compatible
  * Ensure proper power supply for stable operation
@@ -33,7 +35,11 @@ SoftwareSerial RadarSerial(D5, D6); // RX, TX for ESP8266
 #define RadarSerial Serial1
 #endif
 
-#define LED_PIN D8 // GPIO2 for ESP8266 or ESP32
+#ifdef ESP8266
+#define LED_PIN D8 // GPIO15
+#elif defined(ESP32)
+#define LED_PIN 2  // LED ในบอร์ด DevKit ส่วนใหญ่
+#endif
 
 LD2420 radar;
 Cynoiot iot;

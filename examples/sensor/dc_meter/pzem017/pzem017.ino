@@ -1,3 +1,24 @@
+/*
+ * ===== วงจรการต่ออุปกรณ์ (Wiring) =====
+ * มิเตอร์พลังงาน DC PZEM-017 (RS485 Modbus) ต่อผ่านโมดูล MAX485
+ *
+ * 1) โมดูล MAX485 (RS485 <-> TTL UART):
+ *    ESP32            MAX485           มิเตอร์ PZEM-017 (RS485)
+ *    GPIO23 (RX) <── RO                A ──── A
+ *    GPIO26 (TX) ──> DI                B ──── B
+ *    GPIO9 ────────> RE และ DE (เชื่อมรวมกัน)
+ *                         VCC ── 5V, GND ── GND
+ *    (ESP32-S2/S3: RO=18, DI=21, RE/DE=9 — ตามโค้ด)
+ *    (ESP8266: RO=D7, DI=D0, RE=D6, DE=D5 — ตามโค้ด)
+ *
+ * 2) สายวัด DC: ต่อตามขั้ว+/− และคู่มือของ PZEM-017 — ระวังไฟ!
+ *
+ * ไฟเลี้ยง:
+ *   มิเตอร์: ต่อไฟตามสเปกของ PZEM-017 (ดูคู่มือ) — ห้ามสัมผัสขั้วไฟ!
+ *   MAX485: ใช้ไฟ 5V จากบอร์ด
+ *   ESP32: USB 5V หรือ DC 5-12V ที่ขา VIN
+ */
+
 // PZEM-017 DC Energy Meter Example
 // Compatible with ESP8266 and ESP32
 

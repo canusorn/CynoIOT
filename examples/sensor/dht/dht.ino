@@ -1,3 +1,19 @@
+/*
+ * ===== วงจรการต่ออุปกรณ์ (Wiring) =====
+ * ตัวอย่างนี้เขียนสำหรับ ESP8266 (ถ้าใช้ ESP32 ให้เปลี่ยน include และขา DHT)
+ *
+ * เซนเซอร์ DHT11/DHT22 (3 ขา):
+ *   VCC  ──> 3.3V (หรือ 3-5V ตามสเปก)
+ *   GND  ──> GND
+ *   DATA ──> D7 (GPIO13) + ตัวต้านทาน pull-up 10kΩ ระหว่าง DATA กับ VCC
+ *            (โมดูล DHT ส่วนใหญ่มี pull-up ในตัวแล้ว ไม่ต้องต่อเพิ่ม)
+ *
+ * ESP32: เปลี่ยน #include <ESP8266WiFi.h> เป็น <WiFi.h> และแก้ DHTPIN D7
+ *        เป็น GPIO ที่ต้องการ (เช่น 4) — วงจรการต่อเดียวกัน
+ *
+ * ไฟเลี้ยง: USB 5V จากคอมพิวเตอร์/ charger เสียบที่พอร์ต USB ของบอร์ด
+ */
+
 #include <ESP8266WiFi.h> // เรียกใช้ไลบรารี WiFi สำหรับบอร์ด ESP8266
 #include <cynoiot.h> // CynoIOT by IoTbundle
 #include <DHT.h>  // DHT sensor library by Adafruit

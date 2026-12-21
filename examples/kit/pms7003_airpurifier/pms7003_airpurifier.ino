@@ -1,4 +1,24 @@
 /*
+ * ===== วงจรการต่ออุปกรณ์ (Wiring) =====
+ * 1) เซนเซอร์ฝุ่น PMS7003 (UART TTL):
+ *    ESP32:   TX ของ PMS ── GPIO16 (RX), RX ของ PMS <── GPIO18 (TX)
+ *    ESP8266: TX ของ PMS ── D4 (RX), RX ของ PMS <── D3 (TX)
+ *    VCC ── 5V, GND ── GND (โมดูลส่วนใหญ่ VCC 5V, ขา RX รับ 3.3V ได้ — ดูคู่มือโมดูล)
+ *
+ * 2) ไฟ/FAN ควบคุมความสว่าง (PURIFIER, PWM):
+ *    ESP32: GPIO12 ──> gate/driver ของไฟ  |  ESP8266: D8
+ *    (ถ้าเป็นไฟ AC ต้องต่อผ่าน relay — ระวังไฟฟ้ามาร์ต!)
+ *
+ * 3) จอ OLED SSD1306 I2C (0x3C):
+ *    ESP32: SDA ── GPIO21, SCL ── GPIO22  |  ESP8266: SDA ── D2, SCL ── D1
+ *    VCC ── 3.3V, GND ── GND
+ *
+ * 4) ปุ่มล้าง EEPROM (RESET_PIN: ESP32=7, ESP8266=D5): กดเพื่อต่อลง GND
+ *
+ * ไฟเลี้ยง: USB 5V ที่บอร์ด; ถ้าไฟ PURIFIER ใช้กระแสสูง ให้แยกแหล่งจ่าย + GND ร่วมกัน
+ */
+
+/*
    -PMS7003-
    5V - VCC
    GND - GND

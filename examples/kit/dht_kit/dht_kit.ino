@@ -1,4 +1,22 @@
 /*
+ * ===== วงจรการต่ออุปกรณ์ (Wiring) =====
+ * 1) เซนเซอร์ DHT11/DHT22 (3 ขา):
+ *    ESP32:   DATA ── GPIO11 (ตามโค้ด)  |  ESP8266: DATA ── D7
+ *    VCC ── 3.3V, GND ── GND
+ *    (โมดูล DHT ส่วนใหญ่มี pull-up 10kΩ ในตัวแล้ว)
+ *
+ * 2) จอ OLED SSD1306 I2C (address 0x3C):
+ *    ESP32:   VCC ── 3.3V, GND ── GND, SDA ── GPIO21, SCL ── GPIO22
+ *    ESP8266: VCC ── 3.3V, GND ── GND, SDA ── D2, SCL ── D1
+ *
+ * 3) ปุ่มล้าง EEPROM (RESET_PIN: ESP32=4, ESP8266=D5):
+ *    กดปุ่มเพื่อต่อ RESET_PIN ลง GND ตอนเปิดเครื่อง
+ *
+ * ไฟเลี้ยง:
+ *   ESP32: USB 5V หรือ DC 5-12V ที่ขา VIN
+ */
+
+/*
    -DHT Sensor-
    ESP8266:
    D5  - RESET (to GND for clear EEPROM)

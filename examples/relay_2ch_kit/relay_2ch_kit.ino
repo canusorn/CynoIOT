@@ -1,3 +1,19 @@
+/*
+ * ===== วงจรการต่ออุปกรณ์ (Wiring) =====
+ * Relay module 2 ช่อง (ขาสัญญา IN1, IN2):
+ *
+ * ESP32:  RELAY1 = GPIO5 ──> IN1,  RELAY2 = GPIO4 ──> IN2
+ * ESP8266: RELAY1 = D1 (GPIO5) ──> IN1,  RELAY2 = D2 (GPIO4) ──> IN2
+ *   VCC โมดูล ──> 5V (โมดูล 5V) หรือ 3.3V (ถ้าโมดูลรองรับ)
+ *   GND โมดูล ──> GND (ต่อร่วมกับ ESP32)
+ *
+ * ฝั่งโหลด: ต่อสาย AC/DC ที่ขาสวิตช์ COM/NO/NC ของ relay ตามคู่มือ — ระวังไฟฟ้ามาร์ต!
+ *
+ * ไฟเลี้ยง:
+ *   USB 5V ที่ ESP32; ถ้า relay ใช้กระแสสูง ให้แยกแหล่งจ่ายไฟ
+ *   แต่ต้องต่อ GND ร่วมกัน
+ */
+
 #ifdef ESP8266
 #include <ESP8266WiFi.h>// เรียกใช้ไลบรารี WiFi สำหรับบอร์ด ESP8266
 
@@ -15,8 +31,13 @@ Cynoiot iot;  // สร้างอ็อบเจ็กต์ CynoIOT
 
 unsigned long previousMillis = 0;  // ตัวแปรเก็บเวลาล่าสุดที่ส่งข้อมูล
 
-#define RELAY1 D1
-#define RELAY2 D2
+#ifdef ESP8266
+#define RELAY1 D1 // GPIO5
+#define RELAY2 D2 // GPIO4
+#elif defined(ESP32)
+#define RELAY1 5  // GPIO5
+#define RELAY2 4  // GPIO4
+#endif
 
 // ฟังก์ชันตั้งค่าการเชื่อมต่อกับ CynoIOT
 void iotSetup()

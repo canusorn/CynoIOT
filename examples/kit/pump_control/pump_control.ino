@@ -1,3 +1,22 @@
+/*
+ * ===== วงจรการต่ออุปกรณ์ (Wiring) =====
+ * 1) Relay ควบคุมปั๊มน้ำ:
+ *    ESP32:   PUMP (GPIO3) ──> IN ของ relay module
+ *    ESP8266: PUMP (D1/GPIO5) ──> IN ของ relay module
+ *    VCC relay ── 5V, GND ── GND (ต่อร่วมกับ ESP32)
+ *    ปั๊มน้ำ: ต่อที่ขาสวิตช์ COM/NO ของ relay ตามคู่มือ — ระวังไฟฟ้ามาร์ต!
+ *
+ * 2) จอ OLED SSD1306 I2C (0x3C):
+ *    ESP32: SDA ── GPIO21, SCL ── GPIO22  |  ESP8266: SDA ── D2, SCL ── D1
+ *    VCC ── 3.3V, GND ── GND
+ *
+ * 3) ปุ่มล้าง EEPROM (RSTPIN: ESP32=8, ESP8266=D8): กดเพื่อต่อลง GND
+ *
+ * ไฟเลี้ยง:
+ *   ESP32: USB 5V หรือ DC 5-12V ที่ขา VIN
+ *   ปั๊มน้ำ: ถ้าใช้กระแสสูง ให้แยกแหล่งจ่ายไฟ แต่ต่อ GND ร่วมกัน
+ */
+
 /* Pump Control
  * Controls a water pump via relay with timer-based operation
  * Web config, OLED display, CynoIOT cloud integration

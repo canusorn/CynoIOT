@@ -1,4 +1,18 @@
 /*
+ * ===== วงจรการต่ออุปกรณ์ (Wiring) =====
+ * บอร์ด: ESP32-C3 + จอ OLED 0.42" (SSD1306 72x40, I2C address 0x3C)
+ *   จอ OLED: VCC ── 3.3V, GND ── GND, SDA ── GPIO5, SCL ── GPIO6
+ *   GPIO0: จัมเปอร์กับ GND ตอนเปิดเครื่องเพื่อล้าง EEPROM
+ *
+ * ไม่มีการต่อสายกับ JK BMS — เชื่อมต่อผ่าน Bluetooth LE
+ * (service FFE0 / characteristic FFE1) ต้องอยู่ใกล้บอร์ด
+ *
+ * ไฟเลี้ยง:
+ *   ESP32-C3: USB 5V (พอร์ต USB ของบอร์ด)
+ *   JK BMS: ใช้ไฟจากระบบแบตเตอรี่ของตัว BMS เอง
+ */
+
+/*
    -JK BMS (BLE)-
    บอร์ด: ESP32-C3 0.42" OLED (SDA=GPIO8, SCL=GPIO9, I2C 0x3C)
    เชื่อมต่อ JK BMS (รุ่นใหม่ JK_B1A8S10P / JK-PB1A16S10P) ผ่าน Bluetooth LE

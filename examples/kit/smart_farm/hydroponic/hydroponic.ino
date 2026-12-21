@@ -1,3 +1,30 @@
+/*
+ * ===== วงจรการต่ออุปกรณ์ (Wiring) =====
+ * 1) เซนเซอร์อุณหภูมิ DS18B20 (OneWire — จำเป็น):
+ *    DATA ── GPIO9 (TEMP_PIN), VCC ── 3.3V, GND ── GND
+ *    + ตัวต้านทาน pull-up 4.7kΩ ระหว่าง DATA กับ VCC
+ *
+ * 2) เซนเซอร์วัดระยะ ultrasonic (ไม่บังคับ — เปิดใช้ด้วย #define DISTANCE_PIN):
+ *    ESP32:   TRIG ── GPIO4, ECHO ── GPIO2 (classic) / TRIG ── 11, ECHO ── 12 (S2)
+ *    ESP8266: TRIG ── D5, ECHO ── D6
+ *    VCC ── 5V, GND ── GND (ขา ECHO ออก 5V — ใช้ตัวแบ่งแรงดันก่อนต่อ ESP32)
+ *
+ * 3) เซนเซอร์ TDS (analog):
+ *    OUT ── TDS_PIN (ESP32: GPIO34 / S2: GPIO5 | ESP8266: A0)
+ *    VCC ── 3.3-5V, GND ── GND
+ *
+ * 4) ปั๊มน้ำผ่าน relay (ESP32 เท่านั้น):
+ *    PUMP (GPIO37) ──> IN ของ relay module — ระวังไฟฟ้ามาร์ต!
+ *
+ * 5) จอ OLED SSD1306 I2C (0x3C):
+ *    ESP32: SDA ── GPIO21, SCL ── GPIO22  |  ESP8266: SDA ── D2, SCL ── D1
+ *    VCC ── 3.3V, GND ── GND
+ *
+ * 6) ปุ่มล้าง EEPROM (RSTPIN: ESP32=8, ESP8266=D8): กดเพื่อต่อลง GND
+ *
+ * ไฟเลี้ยง: USB 5V ที่บอร์ด; ปั๊มน้ำ/ relay ใช้กระแสสูงให้แยกแหล่งจ่าย + GND ร่วมกัน
+ */
+
 // เรียกใช้ไลบรารี WiFi สำหรับบอร์ด ESP8266
 #ifdef ESP8266
 #include <ESP8266HTTPClient.h>
