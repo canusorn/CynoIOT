@@ -1,5 +1,8 @@
 #include "cynoiot.h"
-#include <Ticker.h>
+#include "cyno-clock.h"
+#ifdef ESP32
+#include <esp_system.h>
+#endif
 
 WiFiClientSecure net;
 // WiFiClient net;
@@ -11,8 +14,8 @@ MQTTClient client(1024);
 // net = new WiFiClientSecure;
 // client = new MQTTClient(512);
 
-Cynoiot cynoiotInstance;
-Ticker everySecond; // Add Ticker object for 1-second interval
+static void expireSkippedOnce(uint32_t previous, uint32_t skipped);
+static CynoClock deviceClock(expireSkippedOnce);
 
 uint32_t previousTime;
 uint8_t pub2SubTime;
@@ -27,6 +30,7 @@ String automationList;
 
 String needOTA = "";
 String lastMsgPublish = "";
+static String lastTopicPublish;
 
 // จุดเก็บสถิติ watchdog ใน EEPROM (ข้ามโปรเจกต์ใช้ร่วมกัน, เลี่ยง 511 ที่ OTA flag ใช้)
 // โปรเจกต์ที่เก็บข้อมูลของตัวเองชนตำแหน่งนี้ ให้ define MQTT_WD_EEPROM_ADDR ทับก่อน include cynoiot.h
@@ -52,18 +56,20 @@ struct LinkEvent
   String key; // ว่าง = ช่องว่าง
   float value;
 };
-LinkEvent linkEvent[MAX_DEVICE_VALUES];
+LinkEvent linkEvent[LINK_BUFFER_SIZE];
 
 #ifdef ESP8266
 #define MAXTIMER 20
 #elif defined(ESP32)
 #define MAXTIMER 40
 #endif
-String timerStr, timerList[MAXTIMER];
-// uint8_t _numTimer;
+String timerList[MAXTIMER];
 
-uint32_t weektimestamp;
-uint16_t nexttimeupdate;
+static uint32_t &weektimestamp = deviceClock.seconds;
+static uint32_t nextUpdateDelayMs = 0;
+static const uint8_t NEED_TIME = 1, NEED_TIMER = 2, NEED_AUTOMATION = 4;
+static uint8_t pendingSync = 0;
+static uint32_t syncRequestMs = 0;
 
 // global
 uint32_t getDaytimestamps() { return weektimestamp % 86400; }
@@ -72,319 +78,87 @@ uint8_t getHour() { return (weektimestamp % 86400) / 3600; }
 uint8_t getMinute() { return ((weektimestamp % 86400) % 3600) / 60; }
 uint8_t getSecond() { return ((weektimestamp % 86400) % 3600) % 60; }
 
-void checkTimers()
-{
-
-  // bool timerReadData = 1;
-
-  if (timerStr.length())
-  {
-    // Reset all timer list entries
-    for (int i = 0; i < MAXTIMER; i++)
-    {
-      timerList[i] = "";
-    }
-    // Split timer string by commas
-    int timerIndex = 0;
-    int startPos = 0;
-
-    if (timerStr != "no")
-    {
-      int endPos = timerStr.indexOf(',');
-
-      // Process all timer entries except the last one
-      while (endPos != -1 && timerIndex < MAXTIMER)
-      {
-        timerList[timerIndex++] = timerStr.substring(startPos, endPos);
-        startPos = endPos + 1;
-        endPos = timerStr.indexOf(',', startPos);
-      }
-
-      // Process the last timer entry if there's space
-      if (timerIndex < MAXTIMER && startPos < timerStr.length())
-      {
-        timerList[timerIndex] = timerStr.substring(startPos);
-      }
-
-      // Clear the original timer string after processing
-      timerStr = "";
-      // _numTimer = 0;
-    }
-    else
-    {
-      DEBUGLN("Clear timer");
-    }
-    timerStr = "";
+static void loadTimers(const String &payload) {
+  int start = 0;
+  for (int i = 0; i < MAXTIMER; ++i) {
+    timerList[i] = "";
+    if (payload == "no" || start >= (int)payload.length()) continue;
+    int end = payload.indexOf(',', start);
+    if (end < 0) end = payload.length();
+    timerList[i] = payload.substring(start, end);
+    start = end + 1;
   }
-
-  // if (_numTimer == -1)
-  //     return;
-
-  uint8_t eventIndex = 0, gpioIndex = 0;
-
-  for (uint _numTimer = 0; _numTimer < MAXTIMER; _numTimer++)
-  {
-    if (timerList[_numTimer].length())
-    {
-
-      while (eventIndex < bufferIO && event[eventIndex].length() != 0)
-      {
-        eventIndex++;
-      }
-
-      while (gpioIndex < bufferIO && gpio[gpioIndex].length() != 0)
-      {
-        gpioIndex++;
-      }
-
-      //  timestamp : repeat : action type : io/event : mode : value : days of
-      //  week
-      // Extract timer components using colons as delimiters
-      int firstColon = timerList[_numTimer].indexOf(':');
-      int secondColon = timerList[_numTimer].indexOf(':', firstColon + 1);
-      int thirdColon = timerList[_numTimer].indexOf(':', secondColon + 1);
-      int fourthColon = timerList[_numTimer].indexOf(':', thirdColon + 1);
-      int fifthColon = timerList[_numTimer].indexOf(':', fourthColon + 1);
-      int sixthColon = timerList[_numTimer].indexOf(':', fifthColon + 1);
-
-      if (firstColon != -1 && secondColon != -1 && thirdColon != -1 &&
-          fourthColon != -1 && fifthColon != -1)
-      {
-
-        String timestamp = timerList[_numTimer].substring(0, firstColon);
-        String repeat =
-            timerList[_numTimer].substring(firstColon + 1, secondColon);
-        String actionType =
-            timerList[_numTimer].substring(secondColon + 1, thirdColon);
-        String target =
-            timerList[_numTimer].substring(thirdColon + 1, fourthColon);
-        String mode =
-            timerList[_numTimer].substring(fourthColon + 1, fifthColon);
-        String value =
-            timerList[_numTimer].substring(fifthColon + 1, sixthColon);
-        String daysOfWeek = timerList[_numTimer].substring(sixthColon + 1);
-
-        // DEBUGLN("check timer " + timestamp + " compare to " +
-        // String(getDaytimestamps())); Check if this timer matches current
-        // timestamp
-        if (timestamp.toInt() == getDaytimestamps())
-        {
-          if (repeat == "w" && daysOfWeek.length())
-          {
-            DEBUGLN("timer trig weekly");
-            String thisdayOfWeek = String(cynoiotInstance.getDayofWeek());
-            if (daysOfWeek.indexOf(thisdayOfWeek) != -1)
-            {
-              if (actionType == "g")
-              {
-                if (mode == "d")
-                {
-                  if (gpioIndex < bufferIO && gpio[gpioIndex].length() == 0)
-                  {
-                    gpio[gpioIndex] = String(target + ":digit:" + value);
-                  }
-                  // else
-                  // {
-                  //     timerReadData = 0;
-                  // }
-                }
-                else if (mode == "p")
-                {
-                  if (gpioIndex < bufferIO && gpio[gpioIndex].length() == 0)
-                  {
-                    gpio[gpioIndex] = String(target + ":pwm:" + value);
-                  }
-                  // else
-                  // {
-                  //     timerReadData = 0;
-                  // }
-                }
-#ifdef ESP32
-                else if (mode == "a")
-                {
-                  if (gpioIndex < bufferIO && gpio[gpioIndex].length() == 0)
-                  {
-                    gpio[gpioIndex] = String(target + ":DAC:" + value);
-                  }
-                  // else
-                  // {
-                  //     timerReadData = 0;
-                  // }
-                }
-#endif
-              }
-              else if (actionType == "e")
-              {
-                DEBUGLN("Timer(Weekly) trig Event " + target + " value " +
-                        value);
-                if (eventIndex < bufferIO)
-                {
-                  event[eventIndex] = target;
-                  ::value[eventIndex] = value;
-                }
-              }
-            }
-          }
-          else if (repeat == "e")
-          {
-
-            if (actionType == "g")
-            {
-              if (mode == "d")
-              {
-                DEBUGLN("Timer trig digital Pin " + target + " value " + value);
-                if (gpioIndex < bufferIO && gpio[gpioIndex].length() == 0)
-                {
-                  gpio[gpioIndex] = String(target + ":digit:" + value);
-                }
-                // else
-                // {
-                //     timerReadData = 0;
-                // }
-              }
-              else if (mode == "p")
-              {
-                DEBUGLN("Timer trig pwm Pin " + target + " value " + value);
-                if (gpioIndex < bufferIO && gpio[gpioIndex].length() == 0)
-                {
-                  gpio[gpioIndex] = String(target + ":pwm:" + value);
-                }
-                // else
-                // {
-                //     timerReadData = 0;
-                // }
-              }
-#ifdef ESP32
-              else if (mode == "a")
-              {
-                DEBUGLN("Timer trig DAC Pin " + target + " value " + value);
-                if (gpioIndex < bufferIO && gpio[gpioIndex].length() == 0)
-                {
-                  gpio[gpioIndex] = String(target + ":DAC:" + value);
-                }
-                // else
-                // {
-                //     timerReadData = 0;
-                // }
-              }
-#endif
-            }
-            else if (actionType == "e")
-            {
-              DEBUGLN("Timer trig Event " + target + " value " + value);
-              if (eventIndex < bufferIO)
-              {
-                event[eventIndex] = target;
-                ::value[eventIndex] = value;
-              }
-            }
-          }
-          else if (repeat == "o")
-          {
-            if (actionType == "g")
-            {
-              if (mode == "d")
-              {
-                DEBUGLN("Timer trig digital Pin " + target + " value " + value);
-                if (gpioIndex < bufferIO && gpio[gpioIndex].length() == 0)
-                {
-                  gpio[gpioIndex] = String(target + ":digit:" + value);
-                }
-                // else
-                // {
-                //     timerReadData = 0;
-                // }
-              }
-              else if (mode == "p")
-              {
-                DEBUGLN("Timer trig pwm Pin " + target + " value " + value);
-                if (gpioIndex < bufferIO && gpio[gpioIndex].length() == 0)
-                {
-                  gpio[gpioIndex] = String(target + ":pwm:" + value);
-                }
-                // else
-                // {
-                //     timerReadData = 0;
-                // }
-              }
-#ifdef ESP32
-              else if (mode == "a")
-              {
-                DEBUGLN("Timer trig DAC Pin " + target + " value " + value);
-                if (gpioIndex < bufferIO && gpio[gpioIndex].length() == 0)
-                {
-                  gpio[gpioIndex] = String(target + ":DAC:" + value);
-                }
-                // else
-                // {
-                //     timerReadData = 0;
-                // }
-              }
-#endif
-            }
-            else if (actionType == "e")
-            {
-              DEBUGLN("Timer trig Event " + target + " value " + value);
-              if (eventIndex < bufferIO)
-              {
-                event[eventIndex] = target;
-                ::value[eventIndex] = value;
-              }
-            }
-
-            // if (timerReadData)
-            // {
-            // timerReadData = 0;
-            timerList[_numTimer] = "";
-
-            // shift timer list
-            for (int i = _numTimer; i < MAXTIMER - 1; i++)
-            {
-              timerList[i] = timerList[i + 1];
-            }
-            // }
-          }
-        }
-      }
-    }
-  }
-  // else
-  // {
-  //     _numTimer = -1;
-  // }
-
-  // if (_numTimer >= MAXTIMER)
-  //     _numTimer = -1;
-  // else if (_numTimer >= 0 && timerReadData)
-  //     _numTimer++;
 }
 
-// Callback function for the ticker
-void everySecondCallback()
-{
-  weektimestamp++;
-  // _numTimer = 0; // timer ready to read
-
-  if (weektimestamp >= 604801)
-  {
-    weektimestamp = 0;
+// If a long stall skips a once timer, it must not run a day late.
+static void expireSkippedOnce(uint32_t previous, uint32_t skipped) {
+  for (String &entry : timerList) {
+    int end = entry.indexOf(':');
+    if (end < 1 || !entry.startsWith(":o:", end)) continue;
+    uint32_t distance = (entry.toInt() + 86400UL - previous % 86400UL) % 86400UL;
+    if (skipped >= (distance ? distance : 86400UL)) entry = "";
   }
+}
 
-  checkTimers();
-  // cynoiotInstance.printTimeDetails();
-  // DEBUGLN("Timer now : " + String(weektimestamp));
+static void checkTimers() {
+  uint8_t eventIndex = 0, gpioIndex = 0;
+  for (int i = 0; i < MAXTIMER; ++i) {
+    String &entry = timerList[i];
+    if (!entry.length() || entry.toInt() != (long)getDaytimestamps()) continue;
+
+    // seconds:repeat:type:target:mode:value[:days]
+    int parts[6];
+    int start = 0;
+    int count = 0;
+    while (count < 6) {
+      int pos = entry.indexOf(':', start);
+      if (pos < 0) break;
+      parts[count++] = pos;
+      start = pos + 1;
+    }
+    if (count < 5 || parts[0] < 1 || parts[0] > 5) continue;
+    bool valid = true;
+    for (int j = 0; j < parts[0]; ++j) {
+      if (entry[j] < '0' || entry[j] > '9') valid = false;
+    }
+    if (!valid) continue;
+    String repeat = entry.substring(parts[0] + 1, parts[1]);
+    if (repeat == "w") {
+      if (count != 6 || entry.indexOf(char('0' + getDayofWeek()), parts[5] + 1) < 0) continue;
+    } else if (repeat != "e" && repeat != "o") {
+      continue;
+    }
+    String type = entry.substring(parts[1] + 1, parts[2]);
+    String target = entry.substring(parts[2] + 1, parts[3]);
+    String mode = entry.substring(parts[3] + 1, parts[4]);
+    String action = entry.substring(parts[4] + 1, count == 6 ? parts[5] : entry.length());
+    if (!target.length() || !action.length()) continue;
+    if (type == "g") {
+      while (gpioIndex < bufferIO && gpio[gpioIndex].length()) ++gpioIndex;
+      if (gpioIndex < bufferIO) {
+        if (mode == "d") gpio[gpioIndex] = target + ":digit:" + action;
+        else if (mode == "p") gpio[gpioIndex] = target + ":pwm:" + action;
+#ifdef ESP32
+        else if (mode == "a") gpio[gpioIndex] = target + ":DAC:" + action;
+#endif
+      }
+    } else if (type == "e") {
+      while (eventIndex < bufferIO && event[eventIndex].length()) ++eventIndex;
+      if (eventIndex < bufferIO) {
+        event[eventIndex] = target;
+        value[eventIndex] = action;
+      }
+    }
+    // Leave the slot empty so simultaneous timers keep their original indices.
+    if (repeat == "o") entry = "";
+  }
 }
 
 Cynoiot::Cynoiot() {}
 
 bool Cynoiot::connect(String email)
 {
-  uint8_t ArrayLength =
-      email.length() + 1; // The +1 is for the 0x00h Terminator
-  char email_c[ArrayLength];
-  email.toCharArray(email_c, ArrayLength);
-
-  return connect(email_c, DEFAULT_SERVER);
+  return connect(email.c_str(), DEFAULT_SERVER);
 }
 bool Cynoiot::connect(const char email[])
 {
@@ -392,40 +166,36 @@ bool Cynoiot::connect(const char email[])
 }
 bool Cynoiot::connect(const char email[], const char server[])
 {
-  if (_email.length() == 0)
-  {
-    _email = email;
-  }
+  if (_email.length() == 0) _email = email;
+  if (_mqttInitialized && _server != server) client.setHost(server, PORT);
   _server = server;
-
-  if (WiFi.status() != WL_CONNECTED)
-  {
-    this->_connected = false;
-    this->_Subscribed = false;
-    return false;
-  }
 
   if (!_mqttInitialized)
   {
     client.begin(_server.c_str(), PORT, net);
-    client.onMessage(messageReceived);
-    client.setTimeout(200); // keep reconnect attempts short and non-blocking
+    // Route link data and status to the instance that registered the links.
+    client.onMessage([this](String &topic, String &payload) {
+      messageReceived(topic, payload);
+    });
+    client.setTimeout(200); // MQTT packet timeout, excludes TCP/TLS setup
     _mqttInitialized = true;
   }
 
   attemptMqttReconnect();
+  return _connected;
+}
 
-  if (!status() && this->_connected)
-  {
-    DEBUGLN("Server disconnect ,reconnecting.");
-    this->_connected = false;
-    this->_Subscribed = false;
+void Cynoiot::attemptMqttReconnect() {
+  if (!_mqttInitialized || WiFi.status() != WL_CONNECTED || !status()) {
+    _connected = false;
+    _Subscribed = false;
+    if (!_mqttInitialized || WiFi.status() != WL_CONNECTED) return;
+    openMqttSession();
   }
-  else if (status() && !this->_connected)
-  {
-    this->_connected = true;
-    DEBUGLN("\nServer Connected!");
-    this->_Subscribed = false;
+  if (status() && !_connected) {
+    _connected = true;
+    _Subscribed = false;
+    DEBUGLN("Server Connected!");
 
     // dashboard จากบอร์ดมีลำดับความสำคัญสูงกว่าเทมเพลตแบบตั้งชื่อ
     if (_dashboard != NULL)
@@ -439,7 +209,7 @@ bool Cynoiot::connect(const char email[], const char server[])
     int retrievedValue = EEPROM.read(511);
     String payload = "";
     String topic = "";
-    if (retrievedValue != 0)
+    if (retrievedValue == 1 || retrievedValue == 2)
     {
       if (retrievedValue == 1)
       {
@@ -462,11 +232,9 @@ bool Cynoiot::connect(const char email[], const char server[])
     }
     EEPROM.end();
   }
-
-  return this->_connected;
 }
 
-void Cynoiot::attemptMqttReconnect()
+void Cynoiot::openMqttSession()
 {
   if (status() || WiFi.status() != WL_CONNECTED || _email.length() == 0)
   {
@@ -503,6 +271,7 @@ void Cynoiot::attemptMqttReconnect()
 
 void Cynoiot::handle()
 {
+  deviceClock.poll(millis(), checkTimers);
 
   for (uint8_t i = 0; i < bufferIO; i++)
   {
@@ -527,9 +296,12 @@ void Cynoiot::handle()
 
   bool wifiUp = (WiFi.status() == WL_CONNECTED);
 
-  if (wifiUp)
-  {
+  if (wifiUp && _mqttInitialized) {
     client.loop();
+  }
+  if (!wifiUp || !status()) {
+    _connected = false;
+    _Subscribed = false;
   }
 
   // run every 1 second (ทำงานแม้ WiFi หาย เพื่อให้ watchdog จับเคส WiFi หลุดได้ด้วย)
@@ -543,19 +315,24 @@ void Cynoiot::handle()
     // ไม่งั้นไฟดับ/เราเตอร์รีเซ็ตแล้วบอร์ดจะค้างออฟไลน์ตลอดจนต้องรีเซ็ตเอง)
     if (wifiUp && status())
     {
-      if (!_mqttEverConnected)
+      _mqttEverConnected = true;
+      if (_checkWatchdogReport)
       {
-        _mqttEverConnected = true;
+        _checkWatchdogReport = false;
         // กลับมาออนไลน์ได้แล้ว: รายงาน incident ค้างไว้ใน EEPROM ไปที่ iot.debug (ถ้ายังไม่ได้ส่ง)
         MqttWdRecord rec = wdRecordRead();
         if (rec.magic == MQTT_WD_MAGIC && rec.count > 0 && rec.reported == 0)
         {
           String payload = String("{\"msg\":\"mqtt watchdog restart\",\"count\":") + rec.count +
                            ",\"err\":" + rec.err + ",\"heap\":" + rec.heap + "}";
-          debugPublish(payload);
-          rec.reported = 1;
-          wdRecordWrite(rec);
-          DEBUGLN("MQTT watchdog report sent: count=" + String(rec.count) + " err=" + String(rec.err) + " heap=" + String(rec.heap));
+          String topic = "/" + getClientId() + "/iot.debug";
+          if (client.publish(topic.c_str(), payload.c_str())) {
+            rec.reported = 1;
+            wdRecordWrite(rec);
+            DEBUGLN("MQTT watchdog report sent: count=" + String(rec.count));
+          } else {
+            _checkWatchdogReport = true; // retry the pending record on reconnect
+          }
         }
       }
       _lastMqttOk = millis();
@@ -581,12 +358,11 @@ void Cynoiot::handle()
       ESP.restart();
     }
 
+    checkAutomationTimeouts(); // local actions also expire offline
     if (wifiUp)
     {
       checkSubscription();
-      checkUpdateTimestamps();
-      handleTimestamp();
-      checkAutomationTimeouts(); // Check for automation timeouts
+      if (_Subscribed && status()) checkUpdateTimestamps();
 
       // Resend buffered messages every 60 seconds
       if (currentTime - lastResendTime >= 60000)
@@ -609,7 +385,7 @@ void Cynoiot::handle()
     return;
   }
 
-  // if subscriped flag
+  if (!_connected) attemptMqttReconnect();
   if (!this->_Subscribed && status() && this->_connected)
   {
     this->_Subscribed = subscribe();
@@ -620,11 +396,6 @@ void Cynoiot::handle()
     client.disconnect();
     updateOTA(needOTA);
     needOTA = "";
-  }
-
-  if (!status())
-  {
-    attemptMqttReconnect();
   }
 }
 
@@ -668,40 +439,48 @@ void Cynoiot::debugPublish(String payload)
 
 Cynoiot::MqttWdRecord Cynoiot::wdRecordRead()
 {
-  MqttWdRecord rec;
+  MqttWdRecord rec = {};
   EEPROM.begin(512);
   EEPROM.get(MQTT_WD_EEPROM_ADDR, rec);
+  EEPROM.end();
   return rec;
 }
 
 void Cynoiot::wdRecordWrite(MqttWdRecord rec)
 {
   EEPROM.begin(512);
+  rec.magic = MQTT_WD_MAGIC;
   EEPROM.put(MQTT_WD_EEPROM_ADDR, rec);
   EEPROM.commit();
+  EEPROM.end();
 }
 
-void Cynoiot::checkUpdateTimestamps()
-{
-  if (nexttimeupdate % 40 == 0 && nexttimeupdate <= 200)
-  {
-    DEBUGLN("request update timestamps");
-    String payload = "";
-    String topic = "/" + getClientId() + "/gettimestamps";
-    publish(payload, topic);
+void Cynoiot::checkUpdateTimestamps() {
+  // QoS 0: retry incomplete startup/sync without replaying the boot GPIO state.
+  if (pendingSync) {
+    if (millis() - syncRequestMs >= 40000UL) {
+      if (pendingSync == NEED_TIME) {
+        publish("", "/" + getClientId() + "/gettimestamps");
+        syncRequestMs = millis();
+      } else {
+        requestInitData();
+      }
+    }
+    return;
   }
+  if (millis() - syncRequestMs < nextUpdateDelayMs) return;
+  pendingSync = NEED_TIME;
+  syncRequestMs = millis();
+  publish("", "/" + getClientId() + "/gettimestamps");
 }
 
-void Cynoiot::requestInitData()
-{
-  if (!_initRequested)
-  {
-    DEBUGLN("requesting init data");
-    String payload = "";
-    String topic = "/" + getClientId() + "/get/init";
-    publish(payload, topic);
-    _initRequested = true;
-  }
+void Cynoiot::requestInitData() {
+  // Only the first successful request of this boot may restore GPIO.
+  String topic = "/" + getClientId() + (_initRequested ? "/get/sync" : "/get/init");
+  pendingSync = NEED_TIME | NEED_TIMER | NEED_AUTOMATION;
+  syncRequestMs = millis();
+  DEBUGLN("Requesting " + topic);
+  if (client.publish(topic.c_str(), "")) _initRequested = true;
 }
 
 bool Cynoiot::subscribe()
@@ -802,11 +581,11 @@ void Cynoiot::publish(String payload, String topic)
   if (topic != getPublishTopic())
   {
     lastMsgPublish = payload;
+    lastTopicPublish = topic;
   }
 
-  client.publish(topic_c, payload_c);
-
-  pub2SubTime++;
+  // Count seconds without an echo, not the number of commands in a burst.
+  if (client.publish(topic_c, payload_c) && !pub2SubTime) pub2SubTime = 1;
 }
 
 String Cynoiot::getPublishTopic()
@@ -915,99 +694,50 @@ String Cynoiot::getDpin(int pin)
 
 void Cynoiot::parsePinsString(const String &input)
 {
-  // Split the input string by commas
-  int startPos = 0;
-  int endPos = input.indexOf(',');
-
-  while (endPos != -1)
-  {
-    String segment = input.substring(startPos, endPos);
-    int firstColon = segment.indexOf(':');
-    int secondColon = segment.indexOf(':', firstColon + 1);
-    int thirdColon = segment.indexOf(':', secondColon + 1);
-
-    if (firstColon != -1 && secondColon != -1)
-    {
-      if (segment.substring(0, firstColon) != "Event")
-      {
-        pinHandle(segment.substring(0, firstColon),
-                  segment.substring(firstColon + 1, secondColon),
-                  segment.substring(secondColon + 1, thirdColon));
-#ifdef ESP8266
-        gpioUpdate(getPinNumber(segment.substring(0, firstColon)),
-                   segment.substring(secondColon + 1, thirdColon).toInt());
-#else
-        gpioUpdate(segment.substring(0, firstColon).toInt(),
-                   segment.substring(secondColon + 1, thirdColon).toInt());
-#endif
-      }
-      else if (segment.substring(0, firstColon) == "Event")
-      {
-        // DEBUGLN("Event run" + segment.substring(thirdColon + 1) + " " +
-        // segment.substring(secondColon + 1, thirdColon));
-        triggerEvent(segment.substring(thirdColon + 1),
-                     segment.substring(secondColon + 1, thirdColon));
-      }
+  int start = 0;
+  while (start < (int)input.length()) {
+    int end = input.indexOf(',', start);
+    if (end < 0) end = input.length();
+    String segment = input.substring(start, end);
+    start = end + 1;
+    int first = segment.indexOf(':');
+    int second = segment.indexOf(':', first + 1);
+    if (first <= 0 || second <= first + 1) continue;
+    int third = segment.indexOf(':', second + 1);
+    String pin = segment.substring(0, first);
+    String mode = segment.substring(first + 1, second);
+    String state = segment.substring(second + 1, third < 0 ? segment.length() : third);
+    if (!state.length()) continue;
+    if (pin == "Event") {
+      if (third >= 0) triggerEvent(segment.substring(third + 1), state);
+      continue;
     }
-
-    startPos = endPos + 1;
-    endPos = input.indexOf(',', startPos);
-  }
-
-  // Handle the last segment
-  String segment = input.substring(startPos);
-  int firstColon = segment.indexOf(':');
-  int secondColon = segment.indexOf(':', firstColon + 1);
-  int thirdColon = segment.indexOf(':', secondColon + 1);
-
-  if (firstColon != -1 && secondColon != -1)
-  {
-    if (segment.substring(0, firstColon) != "Event")
-    {
-      pinHandle(segment.substring(0, firstColon),
-                segment.substring(firstColon + 1, secondColon),
-                segment.substring(secondColon + 1, thirdColon));
-#ifdef ESP8266
-      gpioUpdate(getPinNumber(segment.substring(0, firstColon)),
-                 segment.substring(secondColon + 1, thirdColon).toInt());
-#else
-      gpioUpdate(segment.substring(0, firstColon).toInt(),
-                 segment.substring(secondColon + 1, thirdColon).toInt());
-#endif
-    }
-    else if (segment.substring(0, firstColon) == "Event")
-    {
-      // DEBUGLN("Event run" + segment.substring(thirdColon + 1) + " " +
-      // segment.substring(secondColon + 1, thirdColon));
-      triggerEvent(segment.substring(thirdColon + 1),
-                   segment.substring(secondColon + 1, thirdColon));
-    }
+    // Preserve both numeric GPIO IDs and ESP8266 D labels in the reply.
+    if (!pinHandle(pin, mode, state)) continue;
+    int actual = state.toInt();
+    if (mode == "digit") actual = state == "high" || state == "on" || state == "1";
+    gpioUpdate(pin, actual);
   }
 }
 
-void Cynoiot::pinHandle(const String &pins, const String &modes,
+bool Cynoiot::pinHandle(const String &pins, const String &modes,
                         const String &values)
 {
-  // DEBUGLN("Control gpio : " + pins);
-  // DEBUGLN("pin int : " + String(pins.toInt()));
-
   int pin;
 #ifdef ESP8266
-  uint8_t str_len = pins.length() + 1;
-  char buff[str_len];
-  pins.toCharArray(buff, str_len);
-
-  if (buff[0] == 'D')
-  {
+  if (pins.startsWith("D")) {
     pin = getPinNumber(pins);
-  }
-  else
+    if (pin < 0) return false;
+  } else
+#endif
   {
+    // String::toInt() maps arbitrary text to GPIO 0.
+    if (!pins.length() || pins.length() > 2) return false;
+    for (unsigned i = 0; i < pins.length(); ++i) {
+      if (pins[i] < '0' || pins[i] > '9') return false;
+    }
     pin = pins.toInt();
   }
-#else
-  pin = pins.toInt();
-#endif
 
   // digit pwm dac get
   if (modes == "digit")
@@ -1027,23 +757,26 @@ void Cynoiot::pinHandle(const String &pins, const String &modes,
     analogWrite(pin, values.toInt());
   }
 #if defined(ESP32) && !defined(ESP32S2) && !defined(ESP32S3) && !defined(CONFIG_IDF_TARGET_ESP32C3)
-  else if (modes == "DAC")
+  else if (modes == "DAC" || modes == "dac")
   {
     dacWrite(pin, values.toInt());
   }
 #endif
+  else return false;
+  return true;
 }
 
 void Cynoiot::messageReceived(String &topic, String &payload)
 {
-  String _topic = cynoiotInstance.getPublishTopic();
-  String _clientid = cynoiotInstance.getClientId();
+  String _topic = getPublishTopic();
+  String _clientid = getClientId();
   pub2SubTime = 0;
 
   // DEBUG("Received topic: " + topic);
   // DEBUGLN("\tReceived payload: " + payload);
 
-  if (topic == _topic)
+  if (topic == _topic || topic.startsWith("/" + _clientid + "/get/") ||
+      topic == "/" + _clientid + "/gettimestamps")
   {
     DEBUGLN("Done updating");
     return;
@@ -1052,7 +785,7 @@ void Cynoiot::messageReceived(String &topic, String &payload)
   // check from buffer to confirm if the payload is already processed
   for (int i = 0; i < msgBufferCount; i++)
   {
-    if (msgBuffer[i] == payload)
+    if (topicBuffer[i] == topic && msgBuffer[i] == payload)
     {
       for (int j = i; j < msgBufferCount - 1; j++)
       {
@@ -1066,7 +799,7 @@ void Cynoiot::messageReceived(String &topic, String &payload)
     }
   }
 
-  if (lastMsgPublish == payload)
+  if (lastMsgPublish.length() && lastMsgPublish == payload && lastTopicPublish == topic)
   {
     lastMsgPublish = "";
     return;
@@ -1075,7 +808,7 @@ void Cynoiot::messageReceived(String &topic, String &payload)
   if (topic == "/" + _clientid + "/io")
   {
     uint8_t gpioIndex = 0;
-    while (gpio[gpioIndex].length() != 0 && gpioIndex < bufferIO)
+    while (gpioIndex < bufferIO && gpio[gpioIndex].length() != 0)
     {
       gpioIndex++;
     }
@@ -1090,50 +823,24 @@ void Cynoiot::messageReceived(String &topic, String &payload)
       DEBUGLN("GPIO buffer full, dropping command: " + payload);
     }
   }
-  // else if (topic.startsWith("/" + _clientid + "/init"))
-  // {
-  //     DEBUGLN("Init: " + payload);
-  //     cynoiotInstance.parsePinsString(payload);
-  // }
   else if (topic.startsWith("/" + _clientid + "/ota/start"))
   {
     // DEBUGLN("OTA update to : " + payload);
     needOTA = payload;
-    // cynoiotInstance.updateOTA(payload);
   }
-  else if (topic.startsWith("/" + _clientid + "/timestamps"))
+  else if (topic == "/" + _clientid + "/timestamps")
   {
     String tsPayload = payload;
     tsPayload.trim();
-    bool isValidTimestamp = tsPayload.length() > 0;
-    for (uint16_t i = 0; i < tsPayload.length() && isValidTimestamp; i++)
-    {
-      if (!isDigit(tsPayload.charAt(i)))
-      {
-        isValidTimestamp = false;
-      }
-    }
-
-    if (!isValidTimestamp)
-    {
-      DEBUGLN("Invalid timestamps payload: '" + payload + "', requesting again");
-      String reqTopic = "/" + _clientid + "/gettimestamps";
-      cynoiotInstance.publish("", reqTopic);
+    if (!deviceClock.sync(tsPayload.c_str(), millis(), checkTimers)) {
+      DEBUGLN("Invalid timestamp, retrying from handle()");
+      nextUpdateDelayMs = 0;
       return;
     }
-
-    weektimestamp = tsPayload.toInt();
+    pendingSync &= ~NEED_TIME;
+    if (!pendingSync) syncRequestMs = millis();
+    nextUpdateDelayMs = random(3600, 7200) * 1000UL;
     DEBUGLN("Timestamps: " + String(weektimestamp));
-
-    // Detach any existing timer before attaching a new one to prevent multiple
-    // callbacks
-    everySecond.detach();
-    // Initialize ticker to call everySecondCallback every 1 second
-    everySecond.attach(1, everySecondCallback);
-
-    nexttimeupdate = random(3600, 7200);
-
-    // _numTimer = 0;
   }
   else if (topic == "/" + _clientid + "/event")
   {
@@ -1145,7 +852,7 @@ void Cynoiot::messageReceived(String &topic, String &payload)
       if (firstColon != -1 && secondColon != -1)
       {
         uint8_t eventIndex = 0;
-        while (event[eventIndex].length() != 0 && eventIndex < bufferIO)
+        while (eventIndex < bufferIO && event[eventIndex].length() != 0)
         {
           eventIndex++;
         }
@@ -1159,8 +866,6 @@ void Cynoiot::messageReceived(String &topic, String &payload)
         {
           DEBUGLN("Event buffer full, dropping command: " + payload);
         }
-        // cynoiotInstance.triggerEvent(event, value); // Trigger the callback
-        // function with event and value
         return;
       }
     }
@@ -1169,21 +874,24 @@ void Cynoiot::messageReceived(String &topic, String &payload)
   {
 
     automationList = payload;
+    pendingSync &= ~NEED_AUTOMATION;
   }
   else if (topic == "/" + _clientid + "/link/data")
   {
     // ค่าจากอุปกรณ์อื่น: <espid>:<key>:<value>[,<key>:<value>...]
-    cynoiotInstance.queueLinkData(payload);
+    queueLinkData(payload);
   }
   else if (topic == "/" + _clientid + "/link/status")
   {
     // ผลการขออ่านค่า: <espid>:<pending|approved|denied>
-    cynoiotInstance.setLinkStatus(payload);
+    setLinkStatus(payload);
   }
-  else if (topic.startsWith("/" + _clientid + "/timer"))
+  else if (topic == "/" + _clientid + "/timer")
   {
     DEBUGLN("Update new timer : " + payload);
-    timerStr = payload;
+    deviceClock.poll(millis(), checkTimers);
+    loadTimers(payload);
+    pendingSync &= ~NEED_TIMER;
   }
   else if (topic == "/" + _clientid + "/reboot")
   {
@@ -1253,8 +961,22 @@ void Cynoiot::setTemplate(String templateName, uint8_t version)
 void Cynoiot::sendDeviceInfo()
 {
   String payload = "{";
+  payload += "\"uptimeMs\":" + String(millis()) + ",";
+  payload += "\"freeHeap\":" + String(ESP.getFreeHeap()) + ",";
+  payload += "\"watchdogCount\":" + String(mqttWatchdogCount()) + ",";
+#ifdef ESP8266
+  payload += "\"resetReason\":\"" + ESP.getResetReason() + "\",";
+#elif defined(ESP32)
+  payload += "\"resetReason\":" + String((int)esp_reset_reason()) + ",";
+#endif
   payload += "\"ip\":\"" + WiFi.localIP().toString() + "\",";
-  payload += "\"ssid\":\"" + WiFi.SSID() + "\",";
+  String ssid = WiFi.SSID();
+  ssid.replace("\\", "\\\\");
+  ssid.replace("\"", "\\\"");
+  for (unsigned i = 0; i < ssid.length(); ++i) {
+    if ((uint8_t)ssid[i] < 32) ssid[i] = ' ';
+  }
+  payload += "\"ssid\":\"" + ssid + "\",";
   payload += "\"RSSI\":\"" + String(WiFi.RSSI()) + "\",";
   payload += "\"v\":\"" + String(IOTVERSION) + "\"";
   payload += "}";
@@ -1360,7 +1082,7 @@ void Cynoiot::updateOTA(String otafile)
   ESPhttpUpdate.onStart([]()
                         {
     Serial.println("OTA: HTTP update process started");
-    everySecond.detach(); });
+    });
 
   ESPhttpUpdate.onEnd([]()
                       {
@@ -1399,7 +1121,7 @@ void Cynoiot::updateOTA(String otafile)
   httpUpdate.onStart([]()
                      {
     Serial.println("OTA: HTTP update process started");
-    everySecond.detach(); });
+    });
 
   httpUpdate.onEnd([]()
                    {
@@ -1545,22 +1267,18 @@ void Cynoiot::gpioUpdate(String pin, int value)
   publish(payload, topic);
 }
 
-uint32_t Cynoiot::getTime() { return weektimestamp; }
+uint32_t Cynoiot::getTime() { return deviceClock.read(millis()); }
 
 void Cynoiot::printTimeDetails()
 {
   // Calculate days since Sunday (0-6)
-  uint32_t daysSinceSunday = ::getDayofWeek();
+  uint32_t daysSinceSunday = getDayofWeek();
 
-  if (daysSinceSunday == 0)
-  {
-    return;
-  }
 
   // Calculate hours, minutes, seconds
-  uint8_t hours = ::getHour();
-  uint8_t minutes = ::getMinute();
-  uint8_t seconds = ::getSecond();
+  uint8_t hours = getHour();
+  uint8_t minutes = getMinute();
+  uint8_t seconds = getSecond();
 
   // Array of day names
   const char *days[] = {"Sunday", "Monday", "Tuesday", "Wednesday",
@@ -1584,24 +1302,11 @@ void Cynoiot::printTimeDetails()
 }
 
 // in cynoiot class
-uint32_t Cynoiot::getDaytimestamps() { return ::getDaytimestamps(); }
-uint8_t Cynoiot::getDayofWeek() { return ::getDayofWeek(); }
-uint8_t Cynoiot::getHour() { return ::getHour(); }
-uint8_t Cynoiot::getMinute() { return ::getMinute(); }
-uint8_t Cynoiot::getSecond() { return ::getSecond(); }
-
-void Cynoiot::handleTimestamp()
-{
-  // handle update timestamp
-  if (nexttimeupdate)
-  {
-    nexttimeupdate--;
-  }
-  else
-  {
-    nexttimeupdate = random(3600, 7200);
-  }
-}
+uint32_t Cynoiot::getDaytimestamps() { return getTime() % 86400; }
+uint8_t Cynoiot::getDayofWeek() { return getTime() / 86400; }
+uint8_t Cynoiot::getHour() { return getDaytimestamps() / 3600; }
+uint8_t Cynoiot::getMinute() { return getDaytimestamps() / 60 % 60; }
+uint8_t Cynoiot::getSecond() { return getDaytimestamps() % 60; }
 
 // Structure to track time-limited automation actions
 struct AutomationTimeout
@@ -1783,7 +1488,7 @@ void Cynoiot::executeAutomationAction(String actionType, String target,
   {
     // GPIO control action
     uint8_t gpioIndex = 0;
-    while (gpio[gpioIndex].length() != 0 && gpioIndex < bufferIO)
+    while (gpioIndex < bufferIO && gpio[gpioIndex].length() != 0)
     {
       gpioIndex++;
     }
@@ -1804,7 +1509,7 @@ void Cynoiot::executeAutomationAction(String actionType, String target,
   {
     // Event emit action (mode parameter not used for events)
     uint8_t eventIndex = 0;
-    while (event[eventIndex].length() != 0 && eventIndex < bufferIO)
+    while (eventIndex < bufferIO && event[eventIndex].length() != 0)
     {
       eventIndex++;
     }

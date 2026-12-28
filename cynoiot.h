@@ -72,7 +72,7 @@ private:
   uint8_t _numElements = 0;
   bool _connected = false;
   const uint8_t _noSubTime = 5;
-  uint32_t _lastReConnect, _lastPublish;
+  uint32_t _lastReConnect = 0, _lastPublish = 0;
   String _topic;
   bool _Subscribed = false;
   bool _mqttInitialized = false;
@@ -85,6 +85,7 @@ private:
   bool _initRequested = false; // Flag to track if init data has been requested
   int _lastMqttErr = 0;        // error code ล่าสุดของการ connect MQTT ที่ล้มเหลว (0 = สำเร็จ)
   uint32_t _lastMqttHeap = 0;  // free heap ตอนที่ connect MQTT ล้มเหลวล่าสุด
+  bool _checkWatchdogReport = true;
   bool _mqttEverConnected = false; // เคยเชื่อมต่อ server สำเร็จแล้วตั้งแต่บูต
   uint32_t _lastMqttOk = 0;    // millis() ล่าสุดที่ยังเชื่อมต่อ server อยู่
   uint32_t _mqttRestartTime = 0; // รีสตาร์ทถ้าติดต่อ server ไม่ได้นานเกินนี้ (ms), 0 = ปิด
@@ -100,15 +101,15 @@ private:
   void wdRecordWrite(MqttWdRecord rec);
 
   void attemptMqttReconnect();
+  void openMqttSession();
   String getPublishTopic();
   bool subscribe();
   void publish(String payload);
   void publish(String payload, String topic);
   void parsePinsString(const String &input);
-  void pinHandle(const String &pins, const String &modes, const String &values);
+  bool pinHandle(const String &pins, const String &modes, const String &values);
   void checkSubscription();
   void updateOTA(String otafile);
-  void handleTimestamp();
   void handleAutomation(String varrable, float value);
   void executeAutomationAction(String actionType, String target, String mode, String value);
   void checkAutomationTimeouts();
@@ -140,7 +141,7 @@ private:
 #elif defined(ESP32)
 #endif
 
-  static void messageReceived(String &topic, String &payload);
+  void messageReceived(String &topic, String &payload);
 
   void templatePublish();
   void dashboardPublish();
@@ -160,7 +161,7 @@ public:
 
   bool connect(const char email[]);
 
-  bool connect(const char server[], const char email[]);
+  bool connect(const char email[], const char server[]);
 
   void handle();
 
